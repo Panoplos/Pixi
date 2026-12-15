@@ -28,6 +28,11 @@ Note: `ctx.mode` is `"rpc"` and `ctx.hasUI` is `true` in RPC mode because the di
 
 All requests have `type: "extension_ui_request"`, a unique `id`, and a `method` field.
 
+Dialogs are asked here whenever the session has no terminal to ask, which is RPC
+mode. An interactive session answers its own dialogs in the terminal and reports them
+to the clients of its socket instead; see [Drive a running interactive
+session](rpc.md#drive-a-running-interactive-session).
+
 ### select
 
 Prompt the user to choose from a list. Dialog methods with a `timeout` field include the timeout in milliseconds; the agent auto-resolves with `undefined` if the client doesn't respond in time.

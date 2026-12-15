@@ -8,6 +8,7 @@ import type { AgentSessionRuntime } from "../src/core/agent-session-runtime.ts";
 import { runRpcCli } from "../src/modes/rpc/cli.ts";
 import type { RpcCommandDeps } from "../src/modes/rpc/commands.ts";
 import { findRpcSocket, listRpcEndpoints, rpcSocketPath } from "../src/modes/rpc/discovery.ts";
+import { PendingDialogs } from "../src/modes/rpc/pending-dialogs.ts";
 import { connectRpcClient } from "../src/modes/rpc/rpc-client.ts";
 import { type RpcSocketServer, startRpcSocketServer } from "../src/modes/rpc/socket-server.ts";
 import { createHarness, getAssistantTexts, getUserTexts, type Harness } from "./suite/harness.ts";
@@ -18,6 +19,9 @@ interface Wire {
 	command?: string;
 	success?: boolean;
 	error?: string;
+	method?: string;
+	title?: string;
+	options?: string[];
 	data?: Record<string, unknown>;
 }
 
@@ -56,10 +60,12 @@ function connect(path: string) {
 describe("RPC socket server", () => {
 	let harness: Harness;
 	let server: RpcSocketServer;
+	let dialogs: PendingDialogs;
 	let path: string;
 
 	beforeEach(async () => {
 		harness = await createHarness();
+		dialogs = new PendingDialogs();
 		path = join(tmpdir(), `pixi-rpc-${Date.now()}-${Math.random().toString(36).slice(2)}.sock`);
 		const deps: RpcCommandDeps = {
 			get session() {
@@ -67,9 +73,8 @@ describe("RPC socket server", () => {
 			},
 			// The commands below never replace the session, so the runtime host stays untouched.
 			runtimeHost: {} as AgentSessionRuntime,
-			rebindSession: async () => {},
 		};
-		server = await startRpcSocketServer({ path, deps });
+		server = await startRpcSocketServer({ path, deps, dialogs });
 	});
 
 	afterEach(() => {
@@ -138,6 +143,54 @@ describe("RPC socket server", () => {
 
 		client.close();
 	});
+
+	it("tells a peer about a dialog the terminal holds and takes its answer", async () => {
+		let answered: string | undefined;
+		const id = dialogs.open(
+			{ title: "⚠ Destructive rm command\nCommand: rm -rf build\nRun it?", options: ["Yes", "No"] },
+			(option) => {
+				answered = option;
+			},
+		);
+		const client = connect(path);
+
+		expect(await client.waitFor((record) => record.id === id)).toMatchObject({
+			type: "extension_ui_request",
+			method: "select",
+			options: ["Yes", "No"],
+		});
+
+		client.send({ type: "extension_ui_response", id, value: "Yes" });
+		await client.waitFor((record) => record.type === "extension_ui_closed" && record.id === id);
+
+		expect(answered).toBe("Yes");
+		expect(dialogs.current()).toBeUndefined();
+		client.close();
+	});
+
+	it("shows a dialog to a client that connects while the agent waits", async () => {
+		const id = dialogs.open({ title: "Summarize branch?", options: ["Yes", "No"] }, () => {});
+
+		const client = connect(path);
+
+		expect(await client.waitFor((record) => record.id === id)).toMatchObject({
+			method: "select",
+			title: "Summarize branch?",
+		});
+		client.close();
+	});
+
+	it("rejects an answer to a dialog that is no longer open", async () => {
+		const client = connect(path);
+
+		client.send({ type: "extension_ui_response", id: "gone", value: "Yes" });
+
+		expect(await client.waitFor((record) => record.command === "extension_ui_response")).toMatchObject({
+			success: false,
+			error: "No dialog with id gone is open.",
+		});
+		client.close();
+	});
 });
 
 describe("RPC discovery", () => {
@@ -152,7 +205,6 @@ describe("RPC discovery", () => {
 				return harness.session;
 			},
 			runtimeHost: {} as AgentSessionRuntime,
-			rebindSession: async () => {},
 		};
 		const server = await startRpcSocketServer({ path, deps });
 		servers.push(server);
@@ -215,6 +267,7 @@ describe("pixi-rpc cli", () => {
 	let harness: Harness;
 	let agentDir: string;
 	let servers: RpcSocketServer[];
+	let dialogs: PendingDialogs;
 
 	const startOn = async (path: string) => {
 		const deps: RpcCommandDeps = {
@@ -222,9 +275,8 @@ describe("pixi-rpc cli", () => {
 				return harness.session;
 			},
 			runtimeHost: {} as AgentSessionRuntime,
-			rebindSession: async () => {},
 		};
-		const server = await startRpcSocketServer({ path, deps });
+		const server = await startRpcSocketServer({ path, deps, dialogs });
 		servers.push(server);
 		return server;
 	};
@@ -245,6 +297,7 @@ describe("pixi-rpc cli", () => {
 
 	beforeEach(async () => {
 		harness = await createHarness();
+		dialogs = new PendingDialogs();
 		agentDir = join(tmpdir(), `pixi-rpc-cli-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 		process.env.PI_CODING_AGENT_DIR = agentDir;
 		servers = [];
@@ -322,5 +375,32 @@ describe("pixi-rpc cli", () => {
 		expect(code).toBe(1);
 		expect(err).toContain('No session is on profile "missing"');
 		expect(err).toContain("work");
+	});
+
+	// A session blocked on the destructive-command guard says so instead of waiting silently.
+	it("reports a dialog the session is waiting on", async () => {
+		harness.setResponses([fauxAssistantMessage("stopped there")]);
+		const path = join(tmpdir(), `pixi-rpc-cli-${Date.now()}-${Math.random().toString(36).slice(2)}.sock`);
+		await startOn(path);
+		dialogs.open({ title: "⚠ Destructive rm command\nRun it?", options: ["Yes", "No"] }, () => {});
+
+		const { code, out, err } = await run(["send", "--session-id", path, "say hello"]);
+
+		expect(code).toBe(0);
+		expect(out).toContain("stopped there");
+		expect(err).toContain("waiting for the user in the terminal:");
+		expect(err).toContain("options: Yes / No");
+	});
+
+	it("answers a confirmation with --approve", async () => {
+		harness.setResponses([fauxAssistantMessage("went ahead")]);
+		const path = join(tmpdir(), `pixi-rpc-cli-${Date.now()}-${Math.random().toString(36).slice(2)}.sock`);
+		await startOn(path);
+		dialogs.open({ title: "⚠ Destructive rm command\nRun it?", options: ["Yes", "No"] }, () => {});
+
+		const { code, err } = await run(["send", "--approve", "--session-id", path, "say hello"]);
+
+		expect(code).toBe(0);
+		expect(err).toContain("approved from here: ⚠ Destructive rm command");
 	});
 });

@@ -286,10 +286,15 @@ export type RpcExtensionUIRequest =
 	| { type: "extension_ui_request"; id: string; method: "setTitle"; title: string }
 	| { type: "extension_ui_request"; id: string; method: "set_editor_text"; text: string };
 
+/**
+ * Sent on the socket of an interactive session once a dialog its terminal showed closes,
+ * so a peer that saw the matching `extension_ui_request` stops reporting a wait.
+ */
+export type RpcExtensionUIClosed = { type: "extension_ui_closed"; id: string };
+
 // ============================================================================
 // Extension UI Commands (stdin)
 // ============================================================================
-
 /** Response to an extension UI request */
 export type RpcExtensionUIResponse =
 	| { type: "extension_ui_response"; id: string; value: string }

@@ -17,7 +17,15 @@ import type { SessionEntry, SessionTreeNode } from "../../core/session-manager.t
 import type { JsonAgentSessionEvent } from "../json-event.ts";
 import { findRpcSocket } from "./discovery.ts";
 import { attachJsonlLineReader, serializeJsonLine } from "./jsonl.ts";
-import type { RpcCommand, RpcResponse, RpcSessionState, RpcSlashCommand } from "./rpc-types.ts";
+import type {
+	RpcCommand,
+	RpcExtensionUIClosed,
+	RpcExtensionUIRequest,
+	RpcExtensionUIResponse,
+	RpcResponse,
+	RpcSessionState,
+	RpcSlashCommand,
+} from "./rpc-types.ts";
 
 // ============================================================================
 // Types
@@ -55,6 +63,21 @@ export interface ModelInfo {
 
 export type RpcEventListener = (event: JsonAgentSessionEvent) => void;
 
+/**
+ * A dialog the session is waiting on. In RPC mode the session asks its client; in an
+ * interactive session the terminal shows it, and the socket only reports it.
+ */
+export type RpcDialogEvent =
+	| Extract<RpcExtensionUIRequest, { method: "select" | "confirm" | "input" | "editor" }>
+	| RpcExtensionUIClosed;
+
+export type RpcDialogListener = (event: RpcDialogEvent) => void;
+
+/** The `extension_ui_request` methods that wait for an answer, unlike notify and setStatus. */
+function isDialogMethod(method: string): boolean {
+	return method === "select" || method === "confirm" || method === "input" || method === "editor";
+}
+
 // ============================================================================
 // RPC Client
 // ============================================================================
@@ -65,6 +88,7 @@ export class RpcClient {
 	private transport: Transport | null = null;
 	private stopReadingStdout: (() => void) | null = null;
 	private eventListeners: RpcEventListener[] = [];
+	private dialogListeners: RpcDialogListener[] = [];
 	private pendingRequests: Map<string, { resolve: (response: RpcResponse) => void; reject: (error: Error) => void }> =
 		new Map();
 	private requestId = 0;
@@ -223,6 +247,30 @@ export class RpcClient {
 				this.eventListeners.splice(index, 1);
 			}
 		};
+	}
+
+	/**
+	 * Subscribe to the dialogs the session is waiting on: one an extension raised in RPC mode,
+	 * or one the terminal of an interactive session is showing.
+	 */
+	onDialog(listener: RpcDialogListener): () => void {
+		this.dialogListeners.push(listener);
+		return () => {
+			const index = this.dialogListeners.indexOf(listener);
+			if (index !== -1) {
+				this.dialogListeners.splice(index, 1);
+			}
+		};
+	}
+
+	/**
+	 * Answer a dialog as `onDialog` reports it. The dialog closes on the session's side, so
+	 * nothing is awaited; for the terminal's own Yes/No confirmation, send `confirmed`.
+	 */
+	answerDialog(response: RpcExtensionUIResponse): void {
+		const writer = this.writer();
+		if (!writer) throw new Error("Client not started");
+		writer.write(serializeJsonLine(response));
 	}
 
 	/**
@@ -582,6 +630,13 @@ export class RpcClient {
 			// do not cause later listeners to miss this event.
 			for (const listener of [...this.eventListeners]) {
 				listener(data as JsonAgentSessionEvent);
+			}
+
+			if (
+				data.type === "extension_ui_closed" ||
+				(data.type === "extension_ui_request" && isDialogMethod(data.method))
+			) {
+				for (const listener of [...this.dialogListeners]) listener(data as RpcDialogEvent);
 			}
 		} catch {
 			// Ignore non-JSON lines

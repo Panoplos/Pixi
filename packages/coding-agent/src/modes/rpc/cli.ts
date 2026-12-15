@@ -8,6 +8,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getSessionsDir } from "../../config.ts";
+import { stripAnsi } from "../../utils/ansi.ts";
 import { isRpcServing, listRpcEndpoints, type RpcEndpoint } from "./discovery.ts";
 import { connectRpcClient, type RpcClient } from "./rpc-client.ts";
 
@@ -17,7 +18,7 @@ const PROFILE_ENTRY = "optchat.profile";
 const USAGE = `Usage: pixi-rpc <command>
 
 Commands:
-  send [--session-id <id> | --profile <name>] [--timeout <secs>] <message>
+  send [--session-id <id> | --profile <name>] [--approve] [--timeout <secs>] <message>
       Send one message to a running session and stream its reply.
   list
       Sessions serving RPC, with their OptChat profile.
@@ -27,6 +28,7 @@ Without a command, pixi-rpc runs a session in RPC mode and speaks JSON lines on 
 send options:
   --session-id <id>   Session id, unique id prefix, or socket path (default: newest serving)
   --profile <name>    OptChat profile of the session to send to (--optchat-profile also works)
+  --approve           Answer a confirmation that session asks while running this message
   --timeout <secs>    Stop waiting for the session to settle (default: 600)
 `;
 
@@ -51,6 +53,7 @@ export async function runRpcCli(argv: string[], io: RpcCliOutput): Promise<numbe
 async function send(argv: string[], io: RpcCliOutput): Promise<number> {
 	let target: string | undefined;
 	let profile: string | undefined;
+	let approve = false;
 	let timeoutMs = 600_000;
 	const words: string[] = [];
 
@@ -72,6 +75,8 @@ async function send(argv: string[], io: RpcCliOutput): Promise<number> {
 				io.err(`${arg} needs a profile name.\n`);
 				return 1;
 			}
+		} else if (arg === "--approve") {
+			approve = true;
 		} else if (arg === "--timeout") {
 			const seconds = Number(argv[++i]);
 			if (!Number.isFinite(seconds) || seconds <= 0) {
@@ -113,6 +118,19 @@ async function send(argv: string[], io: RpcCliOutput): Promise<number> {
 			io.out(event.assistantMessageEvent.delta);
 		}
 	});
+	// The session is blocked until someone answers, so a peer says so instead of waiting silently.
+	const unsubscribeDialog = client.onDialog((dialog) => {
+		if (dialog.type === "extension_ui_closed") return;
+		const text = stripAnsi(dialog.method === "confirm" ? `${dialog.title}\n${dialog.message}` : dialog.title);
+		const options = dialog.method === "select" ? dialog.options : dialog.method === "confirm" ? ["Yes", "No"] : [];
+		if (approve && options.length === 2 && options[0] === "Yes") {
+			client.answerDialog({ type: "extension_ui_response", id: dialog.id, value: options[0] });
+			io.err(`approved from here: ${text.split("\n")[0]}\n`);
+			return;
+		}
+		io.err(`waiting for the user in the terminal:\n${text.replace(/^/gm, "  ")}\n`);
+		if (options.length > 0) io.err(`  options: ${options.join(" / ")}\n`);
+	});
 
 	try {
 		// A busy session queues the message as a follow-up instead of rejecting it.
@@ -126,6 +144,7 @@ async function send(argv: string[], io: RpcCliOutput): Promise<number> {
 		return 1;
 	} finally {
 		unsubscribe();
+		unsubscribeDialog();
 		await client.stop();
 	}
 }

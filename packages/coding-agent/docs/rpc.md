@@ -38,6 +38,7 @@ carries two shortcuts:
 pixi-rpc list                                     # sessions serving RPC, with their OptChat profile
 pixi-rpc send --session-id <id> "run the tests"   # streams the reply, returns when the session is idle
 pixi-rpc send --profile work "run the tests"      # same, addressed by OptChat profile
+pixi-rpc send --approve "clean the build directory"  # answers the confirmation it asks
 ```
 
 `send` takes a full session id, a unique id prefix, a socket path, or nothing for the
@@ -60,8 +61,27 @@ slow commands answer.
 
 The socket belongs to the user account and the directory is mode `0700`, so
 another user cannot connect. Commands run through the same code as RPC mode and
-the TUI picks up the result as usual. Extension dialogs stay in the terminal,
-because this session still has one.
+the TUI picks up the result as usual.
+
+A dialog the terminal is showing is reported to every connected client, so a program
+that sent a prompt learns why the session went quiet instead of waiting out its
+timeout. The request is the one RPC mode would send, with the terminal's own options:
+
+```json
+{
+  "type": "extension_ui_request",
+  "id": "uuid-1",
+  "method": "select",
+  "title": "⚠ Destructive rm command\nCommand: rm -rf build\nRun it?",
+  "options": ["Yes", "No"]
+}
+```
+
+`extension_ui_closed` with the same `id` follows once the dialog goes away. Answering
+the request with [`extension_ui_response`](rpc-extension-ui.md#responses-to-pi) acts as
+the person at the keyboard: the dialog closes in the terminal and the session
+continues. `pixi-rpc send` prints the dialog on stderr and leaves it to the terminal,
+and `--approve` answers a Yes/No confirmation asked while that message runs:
 
 Every connected client receives the event stream. Responses go back only to the
 client whose command produced them, so a listener can subscribe to events without
@@ -70,7 +90,8 @@ session running.
 
 In TypeScript, `connectRpcClient()` returns the same `RpcClient` RPC mode uses, with
 every typed method and the event listeners, so a program does not care whether the
-session it drives is a child process or a terminal someone is sitting in:
+session it drives is a child process or a terminal someone is sitting in.
+`onDialog()` delivers those requests and `answerDialog()` answers one:
 
 ```ts
 import { connectRpcClient } from "@earendil-works/pi-coding-agent";
