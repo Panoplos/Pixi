@@ -47,10 +47,13 @@ const SHAPES: RegExp[] = [
 ];
 
 // Keyword-anchored assignments: api_key=..., "secret": "...", OPENAI_API_KEY=...
-// The `[\w.-]{0,50}?` prefix is what makes `OPENAI_API_KEY=` match; a `\b`
-// before the keyword does not, because `_` is a word character.
+// No `\b` and no prefix: the keyword matches at its own offset, so `_` before it
+// is fine. A `[\w.-]{0,50}?` prefix does the same and costs 650 ms per 10 MB.
+// A `:` never follows a digit: Debian package lines put the version epoch right
+// before it (`passwd_1:4.17…`), which read as `key: value` and masked apt output.
+// No lookbehind in JS, so the `:` cases spell out the non-digit they need.
 const ASSIGNMENT =
-	/[\w.-]{0,50}?(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|credential|creds)[\w.-]{0,20}["']?\s*[:=]\s*["']?([A-Za-z0-9_\-./+=]{15,}[0-9][A-Za-z0-9_\-./+=]*)/gi;
+	/(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|credential|creds|client[_-]?id|account[_-]?id)(?:[\w.-]{0,20}["']?\s*=|[\w.-]{0,19}[A-Za-z_.-]["']?\s*:|["']?\s*:)\s*["']?([A-Za-z0-9_\-./+=]{15,}[0-9][A-Za-z0-9_\-./+=]*)/gi;
 
 export function loadAuthSecrets(authPath?: string): string[] {
 	try {
@@ -84,15 +87,21 @@ export function loadAuthSecrets(authPath?: string): string[] {
 	}
 }
 
+/** Literal secret values present in `text`: auth.json entries and pattern matches. */
+function secretValues(text: string, known: string[]): string[] {
+	const values = [...known];
+	for (const rx of SHAPES) for (const m of text.matchAll(rx)) values.push(m[0]);
+	for (const m of text.matchAll(ASSIGNMENT)) values.push(m[1]);
+	return values;
+}
+
 export function maskSecrets(text: string, known: string[]): string {
 	let out = text;
-	for (const s of [...known].sort((a, b) => b.length - a.length)) {
-		if (out.includes(s)) out = out.split(s).join(MASK(s));
+	// Mask the value itself, not only the assignment: the same credential is
+	// often repeated under a key no rule knows, e.g. {"id": X, "service_token": X}.
+	for (const value of [...new Set(secretValues(text, known))].sort((a, b) => b.length - a.length)) {
+		if (out.includes(value)) out = out.split(value).join(MASK(value));
 	}
-	for (const rx of SHAPES) {
-		out = out.replace(rx, (m) => MASK(m));
-	}
-	out = out.replace(ASSIGNMENT, (m, value: string) => m.slice(0, m.length - value.length) + MASK(value));
 	return out;
 }
 
@@ -133,19 +142,13 @@ export default function keyGuard(pi: ExtensionAPI) {
 		text: string,
 		ctx: { ui?: { notify(message: string, type?: "info" | "warning" | "error"): void } },
 	): string => {
-		let masked: string;
-		if (cliWorks === false) {
-			masked = maskSecrets(text, known);
-		} else {
-			const result = maskWithCli(text);
-			if (result) {
-				cliWorks = true;
-				masked = result.text;
-			} else {
-				cliWorks = false;
-				masked = maskSecrets(text, known);
-			}
-		}
+		const result = cliWorks === false ? undefined : maskWithCli(text);
+		if (result) cliWorks = true;
+		else if (cliWorks !== false) cliWorks = false;
+		// The in-process pass runs on the binary's output too, with the values
+		// collected from the plaintext: its rule set knows more token shapes, the
+		// patterns here know field names it has no rule for.
+		const masked = maskSecrets(result?.text ?? text, secretValues(text, known));
 		if (masked !== text && !notified) {
 			notified = true;
 			// display-only; ui may be absent in headless modes
