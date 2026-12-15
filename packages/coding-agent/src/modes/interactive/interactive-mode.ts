@@ -146,6 +146,7 @@ import { loadAllHighlightLanguages } from "../../utils/syntax-highlight.ts";
 import { stripBom } from "../../utils/text.ts";
 import { ensureTool, type ToolStatus } from "../../utils/tools-manager.ts";
 import { checkForNewPiVersion, type LatestPiRelease } from "../../utils/version-check.ts";
+import { PendingDialogs } from "../rpc/pending-dialogs.ts";
 import { type RpcSocketServer, startRpcSocketServer } from "../rpc/socket-server.ts";
 import { reportBug } from "./bug-report.ts";
 import { createChatViewport } from "./chat-viewport.ts";
@@ -630,6 +631,8 @@ export class InteractiveMode {
 	 * order. Reset removes only these, not pi's own overlays.
 	 */
 	private readonly extensionOverlays = new Map<OverlayHandle, () => void>();
+	/** Dialogs shown in this terminal, which a peer on the RPC socket sees and may answer. */
+	private readonly pendingDialogs = new PendingDialogs();
 	private extensionTerminalInputSubscriptions = new Set<{
 		handler: (data: string) => { consume?: boolean; data?: string } | undefined;
 		unsubscribe: () => void;
@@ -686,6 +689,7 @@ export class InteractiveMode {
 		this.runtimeHost.setRebindSession(async () => {
 			await this.rebindCurrentSession({ renderBeforeBind: true });
 			this.themeController.applyFromSettings();
+			this.showRuntimeDiagnostics(this.runtimeHost.takeUnreportedDiagnostics());
 		});
 		this.version = VERSION;
 		this.renderer = createInteractiveTui({
@@ -1271,15 +1275,7 @@ export class InteractiveMode {
 			initialMessages,
 		} = this.options;
 
-		for (const diagnostic of startupDiagnostics ?? []) {
-			if (diagnostic.type === "error") {
-				this.showError(diagnostic.message);
-			} else if (diagnostic.type === "warning") {
-				this.showWarning(diagnostic.message);
-			} else {
-				this.showStatus(diagnostic.message);
-			}
-		}
+		this.showRuntimeDiagnostics(startupDiagnostics ?? []);
 
 		if (migratedProviders && migratedProviders.length > 0) {
 			this.showWarning(`Migrated credentials to auth.json: ${migratedProviders.join(", ")}`);
@@ -2269,14 +2265,25 @@ export class InteractiveMode {
 						return mode.session;
 					},
 					runtimeHost: this.runtimeHost,
-					// Dialogs stay in the terminal: this is still an interactive session.
-					rebindSession: () => this.rebindCurrentSession(),
 				},
+				dialogs: this.pendingDialogs,
 			});
 			this.footer.setRpcSessionId(sessionId);
 			this.ui.requestRender();
 		} catch (error) {
 			this.flashToast(`RPC socket: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	}
+
+	private showRuntimeDiagnostics(diagnostics: readonly AgentSessionRuntimeDiagnostic[]): void {
+		for (const diagnostic of diagnostics) {
+			if (diagnostic.type === "error") {
+				this.showError(diagnostic.message);
+			} else if (diagnostic.type === "warning") {
+				this.showWarning(diagnostic.message);
+			} else {
+				this.showStatus(diagnostic.message);
+			}
 		}
 	}
 
@@ -3024,8 +3031,10 @@ export class InteractiveMode {
 				return;
 			}
 
+			let dialogId: string | undefined;
 			const finish = (option: string | undefined) => {
 				opts?.signal?.removeEventListener("abort", onAbort);
+				if (dialogId) this.pendingDialogs.close(dialogId);
 				selector.dispose();
 				this.removeExtensionDialog(selector);
 				resolve(option);
@@ -3041,6 +3050,8 @@ export class InteractiveMode {
 				{ tui: this.ui, timeout: opts?.timeout, onToggleToolsExpanded: () => this.toggleToolOutputExpansion() },
 			);
 			this.pushExtensionDialog(selector, blocked);
+			// Registered last: a peer's answer goes through finish(), which needs the selector.
+			dialogId = this.pendingDialogs.open({ title, options }, (option) => finish(option));
 		});
 	}
 

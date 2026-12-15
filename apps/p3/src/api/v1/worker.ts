@@ -1,4 +1,4 @@
-// p3's API v1 for worker facets (`@p3/app/v1/worker`): what only a session worker's facets import. Empty until a slice
-// needs it.
+// p3's API v1 for worker facets (`@earendil-works/p3/v1/worker`): what only a session worker's facets import. The
+// kit's start data on a worker: `WorkerInfo` (its address).
 
-export {};
+export { WorkerInfo } from "../../kit/info.ts";

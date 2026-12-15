@@ -70,7 +70,7 @@ describe("builtin providers", () => {
 			expect(list.length).toBeGreaterThan(0);
 			expect(list.every((m) => m.provider === provider.id)).toBe(true);
 		}
-		expect(getBuiltinModel("radius", "balanced")).toMatchObject({
+		expect(getBuiltinModel("radius", "grok-4.7")).toMatchObject({
 			api: "pi-messages",
 			provider: "radius",
 		});

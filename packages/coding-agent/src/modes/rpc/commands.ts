@@ -17,8 +17,6 @@ import type { RpcCommand, RpcResponse, RpcSessionState, RpcSlashCommand } from "
 export interface RpcCommandDeps {
 	readonly session: AgentSession;
 	readonly runtimeHost: AgentSessionRuntime;
-	/** Called after a command replaced the session so subscriptions can follow. */
-	rebindSession(): Promise<void>;
 	/**
 	 * Work that starts before the handler returns and settles later (a prompt keeps running after
 	 * its response), reported as +1/-1 so a caller can wait for the session to be free.
@@ -55,7 +53,6 @@ export async function handleRpcCommand(
 	const id = command.id;
 	const session = deps.session;
 	const runtimeHost = deps.runtimeHost;
-	const rebindSession = () => deps.rebindSession();
 	const success = rpcSuccess;
 	const error = rpcError;
 
@@ -110,9 +107,6 @@ export async function handleRpcCommand(
 		case "new_session": {
 			const options = command.parentSession ? { parentSession: command.parentSession } : undefined;
 			const result = await runtimeHost.newSession(options);
-			if (!result.cancelled) {
-				await rebindSession();
-			}
 			return success(id, "new_session", result);
 		}
 
@@ -277,17 +271,11 @@ export async function handleRpcCommand(
 
 		case "switch_session": {
 			const result = await runtimeHost.switchSession(command.sessionPath);
-			if (!result.cancelled) {
-				await rebindSession();
-			}
 			return success(id, "switch_session", result);
 		}
 
 		case "fork": {
 			const result = await runtimeHost.fork(command.entryId);
-			if (!result.cancelled) {
-				await rebindSession();
-			}
 			return success(id, "fork", { text: result.selectedText, cancelled: result.cancelled });
 		}
 
@@ -297,9 +285,6 @@ export async function handleRpcCommand(
 				return error(id, "clone", "Cannot clone session: no current entry selected");
 			}
 			const result = await runtimeHost.fork(leafId, { position: "at" });
-			if (!result.cancelled) {
-				await rebindSession();
-			}
 			return success(id, "clone", { cancelled: result.cancelled });
 		}
 
