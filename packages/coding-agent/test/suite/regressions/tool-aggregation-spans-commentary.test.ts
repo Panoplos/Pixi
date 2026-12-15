@@ -51,7 +51,13 @@ type RenderSessionContextThis = {
 	settingsManager: {
 		getShowImages(): boolean;
 		getImageWidthCells(): number;
-		getShowCacheMissNotices(): boolean;
+		getNotices(): {
+			cacheMisses: boolean;
+			cacheWarming: boolean;
+			compactionCosts: boolean;
+			reasoningDrops: boolean;
+		};
+		getShowLinkUrls(): boolean;
 		getCodeBlockIndent(): number;
 	};
 	sessionManager: { getCwd(): string; getEntries(): SessionEntry[] };
@@ -96,7 +102,8 @@ function createFakeInteractiveModeThis(): RenderSessionContextThis {
 		settingsManager: {
 			getShowImages: () => false,
 			getImageWidthCells: () => 60,
-			getShowCacheMissNotices: () => false,
+			getNotices: () => ({ cacheMisses: false, cacheWarming: false, compactionCosts: false, reasoningDrops: false }),
+			getShowLinkUrls: () => false,
 			getCodeBlockIndent: () => 2,
 		},
 		hideThinkingBlock: false,

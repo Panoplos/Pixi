@@ -1,7 +1,7 @@
 // External stores over Chord's watchables (slice 11 §3): what React's `useSyncExternalStore` reads. A store's snapshot
-// is the watchable's current value (`undefined` while it has none: a reference not bound yet, ended, or a member its
-// variant lacks; nothing throws during a render); subscribing starts a watch whose every call notifies React, and the
-// unsubscribe ends it.
+// is the watchable's current value (`undefined` while it has none: a reference not bound yet, or a member its binding
+// lacks (not granted); an ended reference's member gives its last value; nothing throws during a render); subscribing
+// starts a watch whose every call notifies React, and the unsubscribe ends it.
 
 import { BACKGROUND_CONTEXT, withAbortSignal } from "../context/index.ts";
 import type { NativeWatchable, Watchable } from "../watch.ts";
@@ -19,9 +19,13 @@ export function watchStore<T>(source: Watchable<T> | NativeWatchable<T> | undefi
 			if (source === undefined) return () => {};
 			const abort = new AbortController();
 			const context = withAbortSignal(abort.signal, BACKGROUND_CONTEXT);
-			// A watch that cannot start (its source ended, the abort came first) only means no more changes.
+			// A watch that rejects means no more changes: its source ended or the abort came first (a JSON source's watch
+			// waits through a failure before its first value, ERNDL-1797), or a native source failed with no last value
+			// (its watch rejects then, design §11): its recovery reaches the snapshot at the next render that reads it.
 			source.watch(context).then(
 				(watch) => {
+					// The component unsubscribed while the watch was made: the abort stopped it, nothing to follow.
+					if (abort.signal.aborted) return;
 					(watch.start as (listener: () => Promise<void>) => void)(async () => {
 						changed();
 					});

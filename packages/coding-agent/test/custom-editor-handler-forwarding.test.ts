@@ -12,6 +12,7 @@ type SwapContext = {
 	editor: CustomEditor;
 	defaultEditor: CustomEditor;
 	editorContainer: Container;
+	extensionDialogs: unknown[];
 	autocompleteProvider: undefined;
 	keybindings: KeybindingsManager;
 	activeStatusIndicator: undefined;
@@ -43,6 +44,7 @@ describe("editor swap keeps app handlers", () => {
 			editor: defaultEditor,
 			defaultEditor,
 			editorContainer: new Container(),
+			extensionDialogs: [],
 			autocompleteProvider: undefined,
 			keybindings,
 			activeStatusIndicator: undefined,

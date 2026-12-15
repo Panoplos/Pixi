@@ -169,7 +169,7 @@ describe("AssistantMessageComponent", () => {
 		expect(withText.render(80).map((line) => stripAnsi(line).trim())).toEqual(["", "answer"]);
 	});
 
-	test("keeps label row and spacing for hidden thinking with a label", () => {
+	test("hides hidden thinking without the collapsed label", () => {
 		initTheme("dark");
 
 		const component = new AssistantMessageComponent(
@@ -179,7 +179,7 @@ describe("AssistantMessageComponent", () => {
 			]),
 			true,
 		);
-		expect(component.render(80).map((line) => stripAnsi(line).trim())).toEqual(["", "Thinking...", "", "answer"]);
+		expect(component.render(80).map((line) => stripAnsi(line).trim())).toEqual(["", "answer"]);
 	});
 
 	test("collapses individual thinking runs when clicked", () => {

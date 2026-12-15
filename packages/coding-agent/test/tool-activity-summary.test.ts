@@ -30,7 +30,17 @@ describe("InteractiveMode restored activity boundaries", () => {
 			standaloneToolCall: new Map<string, ToolExecutionComponent>(),
 			finalizeActiveToolSection,
 			maybeShowAssistantDiagnostics: () => {},
-			settingsManager: { getShowCacheMissNotices: () => false },
+			settingsManager: {
+				getNotices: () => ({
+					cacheMisses: false,
+					cacheWarming: false,
+					compactionCosts: false,
+					reasoningDrops: false,
+				}),
+				getShowLinkUrls: () => false,
+				getShowImages: () => false,
+				getCodeBlockIndent: () => 2,
+			},
 			sessionManager: { getEntries: () => [] },
 			addMessageToChat: () => {},
 			ui: { requestRender: () => {} },

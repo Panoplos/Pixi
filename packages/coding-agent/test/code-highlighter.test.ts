@@ -51,7 +51,7 @@ describe("CodeHighlighter", () => {
 		expect(highlight).toHaveBeenCalledTimes(1);
 	});
 
-	it("write highlights unchanged first lines and a complete file only once", () => {
+	it("write highlights unchanged first lines and reuses the cache once complete", () => {
 		const content = Array.from({ length: 60 }, (_, i) => `const v${i} = ${i};`).join("\n");
 		const row = new ToolExecutionComponent("write", "w", { path: "a.ts", content }, {}, writeRenderers, tui, "/");
 		row.updateArgs({ path: "a.ts", content: `${content} //` });
@@ -66,6 +66,7 @@ describe("CodeHighlighter", () => {
 		row.setExpanded(true);
 		row.setExpanded(false);
 		row.render(80);
-		expect(highlight).toHaveBeenCalledTimes(2);
+		// The content did not change, so the completed write reuses its incremental cache.
+		expect(highlight).toHaveBeenCalledTimes(1);
 	});
 });

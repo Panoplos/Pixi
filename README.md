@@ -5,7 +5,7 @@
 </p>
 <p align="center">
   <a href="https://github.com/earendil-works/pi"><img alt="upstream" src="https://img.shields.io/badge/fork%20of-earendil--works%2Fpi-5865F2?style=flat-square" /></a>
-  <a href="https://github.com/earendil-works/pi/commit/c1d4b0ac3"><img alt="synced with upstream pi" src="https://img.shields.io/badge/synced%20with%20pi-c1d4b0ac3-5865F2?style=flat-square" /></a>
+  <a href="https://github.com/earendil-works/pi/commit/a00318bbe6f79c3898d25088b891c3e4a1be4f49"><img alt="synced with upstream pi" src="https://img.shields.io/badge/synced%20with%20pi-a00318bbe-5865F2?style=flat-square" /></a>
 </p>
 
 > New issues and PRs from new contributors are auto-closed by default. Maintainers review auto-closed issues daily. See [CONTRIBUTING.md](CONTRIBUTING.md).

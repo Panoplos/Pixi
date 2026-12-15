@@ -3,25 +3,41 @@
 // and the guest's list of shared sessions. Every row has the same shape (NavRow.tsx): a marker, a label, details and
 // controls at the trailing end. The owner's list starts with the rows plugins put there (the Familiar's), then the row
 // that opens the new-session screen. A rollup's name opens its list page, its chevron shows or hides its sessions; the
-// Projects rollup's "+" creates a project; a group's row shows or hides its sessions; a session's row opens it, its
-// chevron shows or hides its subagents. It renders what model.ts computes and calls back for every action.
+// Projects rollup's "+" creates a project; a project's name opens its coordinator session, its chevron shows or hides
+// its sessions, its ⋯ (or a long press) opens its commands; another group's row shows or hides its sessions; a
+// session's row opens it, its chevron shows or hides its subagents. With a mouse, sessions and projects are dragged
+// (drag.ts). It renders what model.ts computes and calls back for every action.
 import { type Grant, grantMode } from "@p2/app/v1";
 import {
+	listenModifierTap,
 	NavAddIcon,
 	NavFolderIcon,
 	NavLockIcon,
 	NavMoreIcon,
 	NEW_SESSION,
+	openCommandMenu,
 	PiLogo,
 	Sidebar,
 	SideNavigation,
 	ThemeButton,
 	useLinkHref,
 } from "@p2/app/v1/web";
-import { memo, type ReactNode, useEffect, useId, useState } from "react";
+import { type ComponentProps, memo, type ReactNode, useEffect, useId, useMemo, useState } from "react";
+import { projectTarget } from "../project-commands.tsx";
+import { type DropActions, useSidebarDrag } from "./drag.ts";
+import { IconMarker, UnreadMark } from "./marks.tsx";
 import { type GroupSection, type NewTarget, PROJECTS, type Section, type SidebarRow } from "./model.ts";
 import { NavRow } from "./NavRow.tsx";
-import { HiddenAttention, pageRoute, type RowActions, SessionItem, Toggle, useOpenedFrom } from "./Row.tsx";
+import {
+	HiddenAttention,
+	openFrom,
+	pageRoute,
+	type RowActions,
+	SessionItem,
+	TargetNavRow,
+	Toggle,
+	useOpenedFrom,
+} from "./Row.tsx";
 import "./style.css";
 
 /** The current time, again every minute: a rollup's window passes while the sidebar is shown. */
@@ -45,56 +61,131 @@ type HeadingActions = {
 	onNewIn?: (target: NewTarget) => void;
 	/** Starts a new project (the Projects rollup's "+"; the owner's). */
 	onNewProject?: () => void;
+	/** Whether a project's row has its commands (⋯, a long press; the owner's). */
+	projectMenus?: boolean;
+	/** The projects' coordinators (the owner's): a project's name opens its coordinator. */
+	coordinators?: Coordinators;
+	/** The open session. */
+	activeId?: string;
+};
+
+/** The projects' coordinator sessions in the sidebar: each project's row stands for its coordinator. */
+export type Coordinators = {
+	/** A project's coordinator's row, once the project has one (archived ones included). */
+	rowOf: (project: string) => SidebarRow | undefined;
+	/** The projects whose coordinator the server is making or restoring for this page. */
+	opening: ReadonlySet<string>;
+	/** Opens a project's coordinator, made or restored first when it has to be. */
+	onOpen: (project: string) => void;
 };
 
 /**
- * A group inside a rollup: its row (a folder, a lock for a sandbox; its name, "+"), which shows
- * or hides its relevant sessions below it, one step in. Its tooltip is its path (a project's: its places). Collapsed, it
- * says what its hidden sessions do: how many run, failed or have a new answer.
+ * A group inside a rollup: its row (a folder, a lock for a sandbox; its name, a project's ⋯, "+"), which shows
+ * or hides its relevant sessions below it, one step in. A project's row in the Projects rollup stands for its
+ * coordinator: its name opens it ("Opening…" while the server makes it; selected while it shows; the folder framed
+ * while it works, bold with a dot for its unread answer) and the chevron after the name shows or hides the sessions. Its tooltip is its path (a project's: its places). Collapsed, it says what
+ * its hidden sessions do: how many run, failed or have a new answer.
  */
 function GroupItem({ group, rows, actions }: { group: GroupSection; rows: RowActions; actions: HeadingActions }) {
-	const { onCollapse, onNewIn, connected } = actions;
+	const { onCollapse, onNewIn, connected, projectMenus, coordinators, activeId } = actions;
 	const { target } = group;
 	const listId = useId();
+	const linkHref = useLinkHref();
 	// A project's tooltip: its places, one per line.
 	const places =
 		target?.kind === "project"
 			? target.project.places.map((place) => (place.env ? `${place.env}:${place.path}` : place.path)).join("\n")
 			: undefined;
-	const marker = group.sandboxed ? <NavLockIcon size={16} aria-label="Sandbox" /> : <NavFolderIcon size={16} />;
-	const label = <span className="session-title">{group.name}</span>;
+	const menu = projectMenus && target?.kind === "project" ? projectTarget(target.project.name) : undefined;
+	const project = coordinators && target?.kind === "project" ? target.project.name : undefined;
+	const coordinator = project === undefined ? undefined : coordinators?.rowOf(project);
+	const opening = project !== undefined && coordinators?.opening.has(project) === true;
+	const unread = coordinator?.worker.unread === true;
+	const icon = group.sandboxed ? <NavLockIcon size={16} aria-label="Sandbox" /> : <NavFolderIcon size={16} />;
+	const hidden = group.hidden.working + group.hidden.failed + group.hidden.unread > 0 && (
+		<HiddenAttention activity={group.hidden} />
+	);
+	const shows: Pick<ComponentProps<typeof NavRow>, "expanded" | "controlsId" | "onActivate" | "after"> = project ===
+	undefined
+		? {
+				...(onCollapse ? { expanded: !group.collapsed, controlsId: listId } : {}),
+				onActivate: () => onCollapse?.(group.key, !group.collapsed),
+			}
+		: {
+				onActivate: () => coordinators?.onOpen(project),
+				after: onCollapse && (
+					<Toggle
+						className="group-toggle"
+						open={!group.collapsed}
+						label={`the sessions of ${group.name}`}
+						controls={listId}
+						onToggle={() => onCollapse(group.key, !group.collapsed)}
+					/>
+				),
+			};
+	const row: ComponentProps<typeof NavRow> = {
+		className: "group-row",
+		linkClassName: "group-link",
+		...shows,
+		// A live coordinator's address, so its name opens like a session's (a new tab too); otherwise an action.
+		...(coordinator && coordinator.archivedAt === null
+			? { href: linkHref({ session: coordinator.id, conversation: coordinator.main, layers: [] }) }
+			: {}),
+		selected: coordinator !== undefined && coordinator.id === activeId,
+		title: opening ? "Opening…" : (group.title ?? (places || undefined)),
+		marker:
+			project === undefined ? (
+				icon
+			) : (
+				<IconMarker working={coordinator !== undefined && coordinator.worker.busy.length > 0}>{icon}</IconMarker>
+			),
+		label: <span className={`session-title ${unread ? "unread" : ""}`}>{group.name}</span>,
+		details: unread ? (
+			<>
+				{hidden}
+				<UnreadMark />
+			</>
+		) : (
+			hidden
+		),
+		controls: (
+			<>
+				{menu && (
+					<button
+						type="button"
+						className="nav-control group-options"
+						aria-label={`${group.name} options`}
+						title="Options"
+						onClick={() => openCommandMenu(menu)}
+					>
+						<NavMoreIcon size={16} />
+					</button>
+				)}
+				{onNewIn && target && (
+					<button
+						type="button"
+						className="nav-control group-new"
+						aria-label={`New session in ${group.name}`}
+						title={`New session in ${group.name}`}
+						disabled={!connected}
+						onClick={() => onNewIn(target)}
+					>
+						<NavAddIcon size={16} />
+					</button>
+				)}
+			</>
+		),
+	};
 	return (
-		<SideNavigation.Item className="sidebar-group" data-key={group.key}>
-			<NavRow
-				className="group-row"
-				linkClassName="group-link"
-				{...(onCollapse ? { expanded: !group.collapsed, controlsId: listId } : {})}
-				title={group.title ?? (places || undefined)}
-				onActivate={() => onCollapse?.(group.key, !group.collapsed)}
-				marker={marker}
-				label={label}
-				details={
-					group.hidden.working + group.hidden.failed + group.hidden.unread > 0 && (
-						<HiddenAttention activity={group.hidden} />
-					)
-				}
-				controls={
-					onNewIn &&
-					target && (
-						<button
-							type="button"
-							className="nav-control group-new"
-							aria-label={`New session in ${group.name}`}
-							title={`New session in ${group.name}`}
-							disabled={!connected}
-							onClick={() => onNewIn(target)}
-						>
-							<NavAddIcon size={16} />
-						</button>
-					)
-				}
-			/>
-			<SideNavigation.List className="group-items" id={listId} hidden={group.collapsed}>
+		<SideNavigation.Item
+			className="sidebar-group"
+			data-key={group.key}
+			{...(target?.kind === "project" ? { "data-project": target.project.name } : {})}
+		>
+			{menu ? <TargetNavRow menu={menu} {...row} /> : <NavRow {...row} />}
+			{/* Hidden while empty too: an empty list still takes its margins, so expanding a project without sessions
+			    would push the rows below it down. Only the chevron turns then. */}
+			<SideNavigation.List className="group-items" id={listId} hidden={group.collapsed || group.rows.length === 0}>
 				{group.rows.map((session) => (
 					<SessionItem key={session.id} session={session} scope={group.key} actions={rows} />
 				))}
@@ -113,6 +204,10 @@ function RollupGroup({ section, rows, actions }: { section: Section; rows: RowAc
 	const { page, onPage, onCollapse, onOptions, onNewProject, connected } = actions;
 	const linkHref = useLinkHref();
 	const listId = useId();
+	// Only the built-in Projects rollup's groups are projects' rows; a rollup made from code may target a project with
+	// a group's "+" without the group being that project.
+	const { coordinators: _coordinators, ...others } = actions;
+	const groupActions = section.key === PROJECTS ? actions : others;
 	if (section.layout === "sessions" && section.headless)
 		return <HeadlessGroup section={section} rows={rows} selected={page === section.key} onPage={onPage} />;
 	const collapsed = section.layout === "link" ? undefined : section.collapsed;
@@ -187,7 +282,7 @@ function RollupGroup({ section, rows, actions }: { section: Section; rows: RowAc
 						))}
 					{section.layout === "groups" &&
 						section.groups.map((group) => (
-							<GroupItem key={group.key} group={group} rows={rows} actions={actions} />
+							<GroupItem key={group.key} group={group} rows={rows} actions={groupActions} />
 						))}
 					{empty && <li className="empty-note sidebar-empty">No activity</li>}
 				</SideNavigation.List>
@@ -245,6 +340,16 @@ function placesOf(sections: readonly Section[], id: string): string[] {
 	});
 }
 
+/** The session rows of the sidebar's expanded sections, top to bottom, with the place (rollup's or group's key) of each. */
+function shownRows(sections: readonly Section[]): { id: string; scope: string }[] {
+	return sections.flatMap((section) => {
+		if (section.layout === "sessions") return section.rows.map((row) => ({ id: row.id, scope: section.key }));
+		if (section.layout === "groups")
+			return section.groups.flatMap((group) => group.rows.map((row) => ({ id: row.id, scope: group.key })));
+		return [];
+	});
+}
+
 /** Memoized: the composer re-renders App on every keypress, and the session list need not follow. */
 export const SidebarView = memo(function SidebarView({
 	rows,
@@ -270,6 +375,8 @@ export const SidebarView = memo(function SidebarView({
 	onCollapse,
 	onPage,
 	onCollapseSidebar,
+	drop,
+	coordinators,
 	headerActions,
 	footerActions,
 }: {
@@ -311,6 +418,10 @@ export const SidebarView = memo(function SidebarView({
 	/** Opens a rollup's or a group's list in the main area. */
 	onPage: (key: string) => void;
 	onCollapseSidebar: () => void;
+	/** Moving sessions and projects by drag and drop (the owner's): what a drop does. */
+	drop?: DropActions;
+	/** The projects' coordinators (the owner's): a project's name opens its coordinator. */
+	coordinators?: Coordinators;
 	/** Icon buttons in the owner's header, before the collapse button (e.g. the scope prompt's). */
 	headerActions?: ReactNode;
 	/** Icon buttons at the footer's end, before the theme switch (the owner's), e.g. the Settings gear. */
@@ -322,19 +433,63 @@ export const SidebarView = memo(function SidebarView({
 	const places = activeId === undefined ? [] : placesOf(sections, activeId);
 	const from = activeId === undefined ? undefined : openedFrom[activeId];
 	const activeScope = from !== undefined && places.includes(from) ? from : (places[0] ?? "");
-	const actions: RowActions = {
-		activeId,
-		activeScope,
-		conversationId,
-		now,
-		onOpen,
-		onRestore,
-		writable,
-		onCancel,
-		onArchive,
-		onArchiveAgent,
+	// One object while its parts stay: the items are memoized on it (`SessionItem`).
+	const dragging = drop !== undefined && !guest;
+	const actions = useMemo(
+		(): RowActions => ({
+			dragging,
+			activeId,
+			activeScope,
+			conversationId,
+			now,
+			onOpen,
+			onRestore,
+			writable,
+			onCancel,
+			onArchive,
+			onArchiveAgent,
+		}),
+		[
+			dragging,
+			activeId,
+			activeScope,
+			conversationId,
+			now,
+			onOpen,
+			onRestore,
+			writable,
+			onCancel,
+			onArchive,
+			onArchiveAgent,
+		],
+	);
+	// A guest's items: the open session is selected wherever it shows.
+	const guestActions = useMemo(() => ({ ...actions, activeScope: undefined }), [actions]);
+	const headings: HeadingActions = {
+		page,
+		connected,
+		onPage,
+		onCollapse,
+		onOptions,
+		onNewIn,
+		onNewProject,
+		projectMenus: drop !== undefined,
+		...(coordinators ? { coordinators } : {}),
+		...(activeId === undefined ? {} : { activeId }),
 	};
-	const headings: HeadingActions = { page, connected, onPage, onCollapse, onOptions, onNewIn, onNewProject };
+	useSidebarDrag(guest ? undefined : drop);
+	// Cmd+Shift (Ctrl+Shift off macOS), tapped: the session below the open one's row, from the top after the last.
+	useEffect(() => {
+		if (guest) return;
+		return listenModifierTap("p2.sessions.next", () => {
+			const shown = shownRows(sections);
+			if (shown.length === 0) return;
+			const at = shown.findIndex((row) => row.id === activeId && row.scope === activeScope);
+			const next = shown[(at + 1) % shown.length]!;
+			openFrom(next.id, next.scope);
+			onOpen(next.id);
+		});
+	}, [guest, sections, activeId, activeScope, onOpen]);
 	// p2's layout hides a collapsed sidebar, so the root is never shown collapsed: its trigger only asks for it.
 	const frame = (label: string, header: ReactNode, content: ReactNode, foot: ReactNode) => (
 		<Sidebar.Root
@@ -367,12 +522,7 @@ export const SidebarView = memo(function SidebarView({
 				<SideNavigation.List>
 					{rows.map((session) => (
 						// A guest's list shows each session once.
-						<SessionItem
-							key={session.id}
-							session={session}
-							scope="shared"
-							actions={{ ...actions, activeScope: undefined }}
-						/>
+						<SessionItem key={session.id} session={session} scope="shared" actions={guestActions} />
 					))}
 				</SideNavigation.List>
 			</SideNavigation.Root>,
@@ -390,7 +540,7 @@ export const SidebarView = memo(function SidebarView({
 			{headerActions}
 			<Sidebar.Trigger className="collapse-sidebar" aria-label="Collapse sidebar" />
 		</div>,
-		<SideNavigation.Root className="sidebar-nav" aria-label="Rollups">
+		<SideNavigation.Root className="sidebar-nav" aria-label="Rollups" {...(drop ? { "data-drag": "" } : {})}>
 			<SideNavigation.List className="sidebar-start">
 				{startRows}
 				<SideNavigation.Item>

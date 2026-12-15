@@ -393,12 +393,64 @@ type ActiveOverlayFocusRestoreState = EligibleOverlayFocusRestoreState | Blocked
 type OverlayFocusRestoreState = { status: "inactive" } | ActiveOverlayFocusRestoreState;
 type OverlayFocusRestorePolicy = "clear" | "preserve";
 
-/** Concatenated child output of a container, kept across frames. */
-export interface ChildLines {
+/** Container's method that renders its children without joining their lines, see Container[RENDER_CHILD_LINES]. */
+const RENDER_CHILD_LINES = Symbol("renderChildLines");
+
+/**
+ * One child's output in a container's {@link ChildLines}: the lines a component rendered, or the child lines of a
+ * nested plain container, which are not joined on their own.
+ */
+type ChildEntry = { kind: "lines"; lines: readonly string[] } | { kind: "nested"; childLines: ChildLines };
+
+/**
+ * Child output of a container, kept across frames. The lines are joined only when asked for (joinLines()): a plain
+ * container nested in another is read through its parent, so only the outermost one joins, once, instead of every
+ * level copying all lines.
+ */
+export class ChildLines {
 	readonly width: number;
 	readonly children: readonly Component[];
-	readonly parts: readonly (readonly string[])[];
-	readonly lines: string[];
+	/** Each child's output. An unchanged child's entry takes the array it returned last, see renderChildLines. */
+	readonly entries: ChildEntry[];
+	/** Number of lines. */
+	readonly height: number;
+	private joined: readonly string[] | undefined;
+
+	constructor(width: number, children: readonly Component[], entries: ChildEntry[]) {
+		this.width = width;
+		this.children = children;
+		this.entries = entries;
+		let height = 0;
+		for (const entry of entries) height += entryHeight(entry);
+		this.height = height;
+	}
+
+	/** The children's lines as one array. The first call copies every line, through nested containers; later calls return the same array. */
+	joinLines(): readonly string[] {
+		if (!this.joined) {
+			const lines: string[] = new Array(this.height);
+			appendEntries(this.entries, lines, 0);
+			this.joined = lines;
+		}
+		return this.joined;
+	}
+}
+
+function entryHeight(entry: ChildEntry): number {
+	return entry.kind === "lines" ? entry.lines.length : entry.childLines.height;
+}
+
+/** Copy the lines of `entries` into `into` from `at` on, through nested containers; returns the next index. */
+function appendEntries(entries: readonly ChildEntry[], into: string[], at: number): number {
+	for (const entry of entries) {
+		if (entry.kind === "nested") {
+			at = appendEntries(entry.childLines.entries, into, at);
+			continue;
+		}
+		const part = entry.lines;
+		for (let index = 0; index < part.length; index++) into[at++] = part[index]!;
+	}
+	return at;
 }
 
 function sameLines(a: readonly string[], b: readonly string[]): boolean {
@@ -411,33 +463,76 @@ function sameLines(a: readonly string[], b: readonly string[]): boolean {
 }
 
 /**
- * Render children and concatenate their lines.
+ * A container whose render() is Container's own. Its output is exactly its children's lines, so a parent can take
+ * them without joining them at this level. A subclass or instance with its own render(), or a render() patched onto
+ * Container.prototype later (instrumentation), is read through render().
+ */
+function isPlainContainer(component: Component): component is Container {
+	return component instanceof Container && component.render === containerRender;
+}
+
+/**
+ * Render children and keep their output.
  *
  * Returns `previous` unchanged when the children and their lines are unchanged. Unchanged subtrees
  * then keep array identity, so every ancestor container skips its copy too. Without this, each
  * frame of a long fullscreen transcript copied every rendered line once per nesting level.
  * Callers must treat the returned lines as read-only, like any component's cached render output.
+ *
+ * Every child is rendered once per call, in order. An unchanged container allocates nothing: most
+ * containers of a long transcript are unchanged in a frame. A child that returns a new array with
+ * the same lines replaces its entry in `previous.entries`, so the next frame compares it by identity
+ * instead of line by line. A nested plain container is kept as its own child lines, unchanged while
+ * it returns the same ones.
  */
 export function renderChildLines(
 	children: readonly Component[],
 	width: number,
 	previous: ChildLines | undefined,
 ): ChildLines {
-	const parts = children.map((child) => child.render(width));
-	if (
-		previous?.width === width &&
-		previous.children.length === children.length &&
-		children.every(
-			(child, index) => child === previous.children[index] && sameLines(parts[index]!, previous.parts[index]!),
-		)
-	) {
-		return previous;
+	const count = children.length;
+	const reusable = previous?.width === width && previous.children.length === count ? previous : undefined;
+	// Collected from the first changed child on; before it, reusable.entries holds this frame's output.
+	let entries: ChildEntry[] | undefined = reusable ? undefined : [];
+	for (let index = 0; index < count; index++) {
+		const child = children[index]!;
+		const entry = renderEntry(
+			child,
+			width,
+			reusable?.children[index] === child ? reusable.entries[index] : undefined,
+		);
+		if (entries) {
+			entries.push(entry);
+			continue;
+		}
+		const previousEntry = reusable!.entries[index]!;
+		if (entry === previousEntry) continue;
+		if (
+			child === reusable!.children[index] &&
+			entry.kind === "lines" &&
+			previousEntry.kind === "lines" &&
+			sameLines(entry.lines, previousEntry.lines)
+		) {
+			reusable!.entries[index] = entry;
+			continue;
+		}
+		entries = reusable!.entries.slice(0, index);
+		entries.push(entry);
 	}
-	const lines: string[] = [];
-	for (const part of parts) {
-		for (const line of part) lines.push(line);
+	if (!entries) return reusable!;
+	return new ChildLines(width, children.slice(), entries);
+}
+
+/** Render one child into an entry, returning `previous` when its output is the same object as then. */
+function renderEntry(child: Component, width: number, previous: ChildEntry | undefined): ChildEntry {
+	if (isPlainContainer(child)) {
+		const childLines = child[RENDER_CHILD_LINES](width);
+		return previous?.kind === "nested" && previous.childLines === childLines
+			? previous
+			: { kind: "nested", childLines };
 	}
-	return { width, children: [...children], parts, lines };
+	const lines = child.render(width);
+	return previous?.kind === "lines" && previous.lines === lines ? previous : { kind: "lines", lines };
 }
 
 /** Dispatch a mouse event to the child of a vertical child layout that covers its row. */
@@ -447,7 +542,7 @@ export function dispatchMouseToChildLines(
 ): TuiMouseDispatchResult | undefined {
 	let childY = 0;
 	for (let index = 0; index < layout.children.length; index++) {
-		const childHeight = layout.parts[index]!.length;
+		const childHeight = entryHeight(layout.entries[index]!);
 		if (event.y >= childY && event.y < childY + childHeight) {
 			return dispatchMouseEvent(layout.children[index]!, { ...event, y: event.y - childY, height: childHeight });
 		}
@@ -496,15 +591,26 @@ export class Container implements Component {
 	}
 
 	render(width: number): readonly string[] {
+		return this[RENDER_CHILD_LINES](width).joinLines();
+	}
+
+	/**
+	 * Render the children and keep their output without joining it. A parent container calls this instead of render()
+	 * on a nested plain container, so the lines are joined once, by the outermost container. Keyed by a module symbol, so
+	 * it is not public and no subclass method can take its place by name.
+	 */
+	[RENDER_CHILD_LINES](width: number): ChildLines {
 		this.childLines = renderChildLines(this.children, width, this.childLines);
-		return this.childLines.lines;
+		return this.childLines;
 	}
 }
 
-/**
- * TUI - Main class for managing terminal UI with differential rendering
- */
-const SEGMENT_RESET = "\x1b[0m\x1b]8;;\x07";
+// The render() plain containers have; compared by identity, so a later patch of Container.prototype.render counts as
+// a render() of their own.
+const containerRender = Container.prototype.render;
+
+/** Ends every text line written to the terminal, so styles and hyperlinks never carry into the next line. */
+export const SEGMENT_RESET = "\x1b[0m\x1b]8;;\x07";
 
 /** Composite overlay content into a terminal line at a fixed column. */
 export function compositeTuiLine(
@@ -597,6 +703,12 @@ export interface TUI extends Component {
 	removeInputListener(listener: TuiInputListener): void;
 	onTerminalColorSchemeChange(listener: (scheme: TerminalColorScheme) => void): () => void;
 	setTerminalColorSchemeNotifications(enabled: boolean): void;
+	/**
+	 * Sets the handler called on SIGTSTP while this TUI owns the terminal (from start() until stop()),
+	 * or clears it with undefined.
+	 * The listener is removed on stop(), so a child that owns the terminal afterwards is suspended normally.
+	 */
+	setSuspendSignalHandler(handler: (() => void) | undefined): void;
 	queryTerminalColors(options: {
 		timeoutMs: number;
 		onLateReply?: (colors: TerminalColors) => void;
@@ -622,6 +734,11 @@ export abstract class TuiBase extends Container implements TUI {
 
 	/** Global callback for debug key (Shift+Ctrl+D). Called before input is forwarded to focused component. */
 	public onDebug?: () => void;
+	private suspendSignalHandler: (() => void) | undefined;
+	private readonly suspendSignalListener = (): void => this.suspendSignalHandler?.();
+	// From start() until stop(). Unlike `stopped`, false before the first start().
+	private ownsTerminal = false;
+	private suspendSignalListening = false;
 	private renderRequested = false;
 	/**
 	 * Whether a render request since the last frame may have changed component output. Only
@@ -632,6 +749,15 @@ export abstract class TuiBase extends Container implements TUI {
 	private renderTimer: NodeJS.Timeout | undefined;
 	private lastRenderAt = 0;
 	private static readonly MIN_RENDER_INTERVAL_MS = 16;
+	// Frames that change content wait twice the median cost of the last five, so rendering a long transcript takes at
+	// most about half a core; the median ignores a single slow frame (a GC pause, a resize). The cap keeps a slow frame
+	// rate from lagging behind streamed text.
+	private static readonly MAX_RENDER_INTERVAL_MS = 100;
+	private static readonly FRAME_COST_SAMPLES = 5;
+	private frameCosts: number[] = [];
+	private frameCostIndex = 0;
+	/** A scroll, selection or other view change is waiting for a frame; it renders at the minimum interval. */
+	private viewChangeRequested = false;
 	private showHardwareCursor = false;
 	private clearOnShrink = false;
 	protected fullRedrawCount = 0;
@@ -1069,6 +1195,8 @@ export abstract class TuiBase extends Container implements TUI {
 		this.stopped = false;
 		process.off("exit", this.exitRestoreHandler);
 		process.on("exit", this.exitRestoreHandler);
+		this.ownsTerminal = true;
+		this.updateSuspendSignalListener();
 		this.beforeTerminalStart();
 		this.terminal.start(
 			(data) => this.handleTerminalInput(data),
@@ -1111,6 +1239,23 @@ export abstract class TuiBase extends Container implements TUI {
 		}
 	}
 
+	setSuspendSignalHandler(handler: (() => void) | undefined): void {
+		this.suspendSignalHandler = handler;
+		this.updateSuspendSignalListener();
+	}
+
+	// Listen only while the TUI owns the terminal. After stop(), a child (external editor,
+	// interactive command) owns it, and a listener would keep SIGTSTP from stopping the process.
+	// Only real changes touch the listener: removing the last one restores the default action,
+	// so an off/on pair would let a SIGTSTP in between stop the process with the TUI running.
+	private updateSuspendSignalListener(): void {
+		const listen = this.ownsTerminal && this.suspendSignalHandler !== undefined;
+		if (listen === this.suspendSignalListening) return;
+		this.suspendSignalListening = listen;
+		if (listen) process.on("SIGTSTP", this.suspendSignalListener);
+		else process.off("SIGTSTP", this.suspendSignalListener);
+	}
+
 	private queryCellSize(): void {
 		// Only query if terminal supports images (cell size is only used for image rendering)
 		if (!getCapabilities().images) {
@@ -1132,6 +1277,10 @@ export abstract class TuiBase extends Container implements TUI {
 		this.terminal.showCursor();
 		this.terminal.stop();
 		this.afterTerminalStop(options);
+		// Last, so a SIGTSTP during the restore above is caught (and dropped when the listener
+		// goes) instead of stopping the process with the terminal half restored.
+		this.ownsTerminal = false;
+		this.updateSuspendSignalListener();
 	}
 
 	renderNow(force = false): void {
@@ -1139,8 +1288,7 @@ export abstract class TuiBase extends Container implements TUI {
 		this.contentChanged = true;
 		this.renderRequested = false;
 		this.cancelRenderTimer();
-		this.lastRenderAt = performance.now();
-		this.doRender();
+		this.renderFrame();
 	}
 
 	requestRender(force = false): void {
@@ -1150,14 +1298,46 @@ export abstract class TuiBase extends Container implements TUI {
 			return;
 		}
 		this.contentChanged = true;
-		this.requestViewRender();
+		this.requestFrame();
 	}
 
-	/** Request a frame for a change that leaves component output unchanged, such as a scroll position. */
+	/**
+	 * Request a frame for a change that leaves component output unchanged, such as a scroll position. It renders at
+	 * the minimum interval, also when expensive content frames are spaced out.
+	 */
 	protected requestViewRender(): void {
+		this.viewChangeRequested = true;
+		if (this.renderTimer) {
+			// The pending timer may wait for a content frame's longer interval.
+			this.cancelRenderTimer();
+			this.scheduleRender();
+			return;
+		}
+		this.requestFrame();
+	}
+
+	private requestFrame(): void {
 		if (this.renderRequested) return;
 		this.renderRequested = true;
 		process.nextTick(() => this.scheduleRender());
+	}
+
+	/** Render a frame and record its cost when it may have changed content. */
+	private renderFrame(): void {
+		const measured = this.contentChanged;
+		this.viewChangeRequested = false;
+		this.lastRenderAt = performance.now();
+		this.doRender();
+		if (!measured) return;
+		this.frameCosts[this.frameCostIndex] = performance.now() - this.lastRenderAt;
+		this.frameCostIndex = (this.frameCostIndex + 1) % TuiBase.FRAME_COST_SAMPLES;
+	}
+
+	private getRenderInterval(): number {
+		if (this.viewChangeRequested || this.frameCosts.length === 0) return TuiBase.MIN_RENDER_INTERVAL_MS;
+		const sorted = [...this.frameCosts].sort((a, b) => a - b);
+		const interval = 2 * sorted[Math.floor(sorted.length / 2)]!;
+		return Math.min(TuiBase.MAX_RENDER_INTERVAL_MS, Math.max(TuiBase.MIN_RENDER_INTERVAL_MS, interval));
 	}
 
 	private requestImmediateRender(): void {
@@ -1173,8 +1353,7 @@ export abstract class TuiBase extends Container implements TUI {
 			// callback runs. User input must preempt that throttled frame.
 			this.cancelRenderTimer();
 			this.renderRequested = false;
-			this.lastRenderAt = performance.now();
-			this.doRender();
+			this.renderFrame();
 		});
 	}
 
@@ -1189,15 +1368,14 @@ export abstract class TuiBase extends Container implements TUI {
 			return;
 		}
 		const elapsed = performance.now() - this.lastRenderAt;
-		const delay = Math.max(0, TuiBase.MIN_RENDER_INTERVAL_MS - elapsed);
+		const delay = Math.max(0, this.getRenderInterval() - elapsed);
 		this.renderTimer = setTimeout(() => {
 			this.renderTimer = undefined;
 			if (this.stopped || !this.renderRequested) {
 				return;
 			}
 			this.renderRequested = false;
-			this.lastRenderAt = performance.now();
-			this.doRender();
+			this.renderFrame();
 			if (this.renderRequested) {
 				this.scheduleRender();
 			}
@@ -1575,15 +1753,20 @@ export abstract class TuiBase extends Container implements TUI {
 	}
 
 	protected applyLineResets(lines: string[]): string[] {
-		const reset = SEGMENT_RESET;
 		for (let i = 0; i < lines.length; i++) {
-			const line = lines[i];
-			if (!isImageLine(line)) {
-				// Cursor markers are internal render metadata and must never reach terminal output.
-				lines[i] = normalizeTerminalOutput(line.replaceAll(CURSOR_MARKER, "")) + reset;
-			}
+			const line = lines[i]!;
+			if (!isImageLine(line)) lines[i] = this.prepareTextLine(line) + SEGMENT_RESET;
 		}
 		return lines;
+	}
+
+	/**
+	 * Make a text line ready for the terminal, except for the SEGMENT_RESET that ends it: drop cursor
+	 * markers and normalize it. Returns the same string when there is nothing to change.
+	 */
+	protected prepareTextLine(line: string): string {
+		// Cursor markers are internal render metadata and must never reach terminal output.
+		return normalizeTerminalOutput(line.includes(CURSOR_MARKER) ? line.replaceAll(CURSOR_MARKER, "") : line);
 	}
 
 	private compositeLineAt(
@@ -1631,11 +1814,14 @@ export abstract class TuiBase extends Container implements TUI {
 	 * of components without focus have no CURSOR_MARKER and stay visible.
 	 */
 	protected resolveFakeCursors(lines: readonly string[]): string[] {
-		return lines.map((line) => {
-			if (!line.includes(FAKE_CURSOR_START)) return line;
-			const resolved = this.showHardwareCursor ? line.replace(FOCUSED_FAKE_CURSOR, "$1$2") : line;
-			return resolved.replaceAll(FAKE_CURSOR_START, "\x1b[7m").replaceAll(FAKE_CURSOR_END, "\x1b[27m");
-		});
+		return lines.map((line) => this.resolveFakeCursor(line));
+	}
+
+	/** Resolve the fake cursor markers of one line; see resolveFakeCursors(). */
+	protected resolveFakeCursor(line: string): string {
+		if (!line.includes(FAKE_CURSOR_START)) return line;
+		const resolved = this.showHardwareCursor ? line.replace(FOCUSED_FAKE_CURSOR, "$1$2") : line;
+		return resolved.replaceAll(FAKE_CURSOR_START, "\x1b[7m").replaceAll(FAKE_CURSOR_END, "\x1b[27m");
 	}
 
 	/**
