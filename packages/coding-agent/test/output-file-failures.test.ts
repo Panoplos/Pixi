@@ -193,7 +193,9 @@ describe("bash tool", () => {
 		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
 		expect(text).toContain("\n299999\n300000\n");
 		expect(text).toMatch(
-			new RegExp(`\\[Showing lines \\d+-300000 of 300000\\. Could not save the full output: .*${code}`),
+			new RegExp(
+				`\\[\\.\\.\\. \\d+ chars omitted \\(lines \\d+-\\d+ of 300000\\)\\. Could not save the full output: .*${code}`,
+			),
 		);
 		expect(result.details?.fullOutputPath).toBeUndefined();
 		expect(result.details?.fullOutputError).toContain(code);
@@ -212,7 +214,7 @@ describe("bash tool", () => {
 			command: "seq 3000",
 		});
 
-		// The model sees the usual 2000 lines, without the file.
+		// The model sees the usual head and end, without the file.
 		expect(result.details?.truncation?.truncated).toBe(true);
 		expect(result.details?.fullOutputError).toContain(code);
 		// Scripts take up to 1 MiB and lose nothing.
@@ -220,16 +222,16 @@ describe("bash tool", () => {
 		expect((result.structuredContent as BashToolOutput).full_output_error).toBeUndefined();
 	});
 
-	it("keeps the end of one over-long line for scripts", async () => {
+	it("keeps the whole output for scripts when it fits in memory", async () => {
 		failOutputFiles("open");
-		const result = await createBashTool(tempRoot, { operations: printing(`${"x".repeat(300_000)}\n`) }).execute(
-			"call",
-			{ command: "long-line" },
-		);
+		const input = `${"x".repeat(300_000)}\n`;
+		const result = await createBashTool(tempRoot, { operations: printing(input) }).execute("call", {
+			command: "long-line",
+		});
 
 		const structured = result.structuredContent as BashToolOutput;
-		expect(structured.truncated).toBe(true);
-		expect(structured.output).toMatch(/^\[\.\.\. [1-9]\d* bytes omitted \.\.\.\]\n\nx{1000,}\n$/);
+		expect(structured.truncated).toBe(false);
+		expect(structured.output).toBe(input);
 	});
 
 	it("shows why the full output is missing once, below the output", async () => {

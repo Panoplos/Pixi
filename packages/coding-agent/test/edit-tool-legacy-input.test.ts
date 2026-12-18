@@ -84,7 +84,12 @@ describe("edit tool prepareArguments", () => {
 		});
 
 		const result = await definition.execute("tool-1", prepared, undefined, undefined, {} as ExtensionToolContext);
-		expect(result.content).toEqual([{ type: "text", text: "Successfully replaced 1 block(s) in legacy.txt." }]);
+		expect(result.content).toEqual([
+			{
+				type: "text",
+				text: "Edited legacy.txt (1 replacement). Changed lines (- old, + new):\n-1 before\n+1 after",
+			},
+		]);
 		expect(await readFile(filePath, "utf8")).toBe("after\n");
 	});
 });

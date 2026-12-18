@@ -1,17 +1,17 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createBashTool } from "../../../src/core/tools/bash.ts";
 
 /**
  * Regression test for https://github.com/earendil-works/pi/issues/11613
  *
- * The bash tool waits for stdout/stderr to close, not only for the shell to exit (#5303). A background
- * process that inherited those pipes and keeps writing keeps the tool waiting after the shell exited.
- * When the timeout then hit, the tool reported only "Command timed out", so the shell's real exit code
- * and the fact that it had already finished were lost. The tool now reports both.
+ * Bash output goes to a capture file instead of a pipe, so a background process that inherited
+ * stdout/stderr can no longer keep the tool waiting after the shell exited. The call returns with the
+ * shell's own exit code and output written up to then; the background process keeps running.
  *
- * Unix only: on Windows the deadline cannot kill background processes once the shell pid is gone, so the
- * tool keeps waiting until their output pauses; this test would hang there.
+ * Unix only.
  */
 describe.skipIf(process.platform === "win32")("issue #11613 bash timeout after the shell exited", () => {
 	const bashTool = createBashTool(tmpdir());
@@ -25,19 +25,36 @@ describe.skipIf(process.platform === "win32")("issue #11613 bash timeout after t
 		return (error as Error).message;
 	}
 
-	it("reports the shell's exit code when background processes kept writing until the timeout", async () => {
-		// One process writes the ticks: a shell loop starts a `sleep` per tick, which on a loaded macOS runner can
-		// take longer than the tool's 100 ms wait for output after the shell exited, and the tool then returns early.
-		const ticker = `"${process.execPath}" -e "setInterval(() => console.log('tick'), 20)"`;
-		const message = await runExpectingTimeout(`${ticker} & sleep 0.2; echo boom >&2; exit 3`, 1);
-		expect(message).toContain("boom");
-		expect(message).toMatch(
-			/Command timed out after 1 seconds\. The shell exited with code 3 after 0\.\d seconds, but background processes it started kept writing output until the timeout\.$/,
-		);
+	it("returns the shell's exit code without waiting for background writers", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-11613-"));
+		const pidFile = join(dir, "ticker.pid");
+		const ticker = `"${process.execPath}" -e "let i = 0; setInterval(() => console.log('tick ' + i++), 20)"`;
+		try {
+			const result = await bashTool.execute("test-11613", {
+				command: `${ticker} & echo $! > ${JSON.stringify(pidFile)}; sleep 0.2; echo boom >&2; exit 3`,
+				timeout: 5,
+			});
+			const output = result.content
+				.filter((block) => block.type === "text")
+				.map((block) => block.text ?? "")
+				.join("\n");
+			expect(result.isError).toBe(true);
+			expect(output).toContain("boom");
+			expect(output).toContain("Command exited with code 3");
+			expect(output).not.toContain("timed out");
+		} finally {
+			try {
+				process.kill(Number(readFileSync(pidFile, "utf-8").trim()), "SIGKILL");
+			} catch {
+				// The ticker already exited.
+			}
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
-	it("keeps the plain timeout message when the shell was still running at the deadline", async () => {
+	it("explains that background jobs keep running when the deadline hits", async () => {
 		const message = await runExpectingTimeout("echo started; sleep 30", 0.3);
-		expect(message).toMatch(/started\s+Command timed out after 0\.3 seconds$/);
+		expect(message).toMatch(/started\s+Command timed out after 0\.3 seconds\./);
+		expect(message).toContain("background jobs it started are still running");
 	});
 });

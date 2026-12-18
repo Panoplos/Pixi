@@ -2,6 +2,7 @@ import { mkdir as fsMkdir, writeFile as fsWriteFile } from "fs/promises";
 import { dirname } from "path";
 import { type Static, Type } from "typebox";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
+import { aliasArguments, PATH_ALIASES, requireArguments } from "./argument-compat.ts";
 import { withFileMutationQueue } from "./file-mutation-queue.ts";
 import { resolveToCwd } from "./path-utils.ts";
 import { writeRenderers } from "./renderers/write.ts";
@@ -18,6 +19,19 @@ export const writeToolSystemPromptContribution = {
 } as const;
 
 export type WriteToolInput = Static<typeof writeSchema>;
+
+function prepareWriteArguments(input: unknown): WriteToolInput {
+	return requireArguments(
+		"write",
+		aliasArguments(input, { ...PATH_ALIASES, contents: "content", text: "content", data: "content" }),
+		{ path: "string", content: "string" },
+		["path", "content"],
+	) as WriteToolInput;
+}
+
+function countLines(text: string): number {
+	return text === "" ? 0 : text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+}
 
 /**
  * Pluggable operations for the write tool.
@@ -53,6 +67,7 @@ export function createWriteToolDefinition(
 		promptSnippet: writeToolSystemPromptContribution.snippet,
 		promptGuidelines: [...writeToolSystemPromptContribution.guidelines],
 		parameters: writeSchema,
+		prepareArguments: prepareWriteArguments,
 		constrainedSampling: { type: "json_schema", strict: "prefer" },
 		async execute(
 			_toolCallId,
@@ -81,8 +96,14 @@ export function createWriteToolDefinition(
 				await ops.writeFile(absolutePath, content);
 				throwIfAborted();
 
+				const lines = countLines(content);
 				return {
-					content: [{ type: "text", text: `Successfully wrote to ${path}` }],
+					content: [
+						{
+							type: "text",
+							text: `Wrote ${path} (${lines} line${lines === 1 ? "" : "s"}, ${Buffer.byteLength(content)} bytes).`,
+						},
+					],
 					details: undefined,
 				};
 			});

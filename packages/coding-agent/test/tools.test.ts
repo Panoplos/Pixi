@@ -220,7 +220,7 @@ describe("Coding Agent Tools", () => {
 			const result = await readTool.execute("test-call-img-1", { path: testFile });
 
 			expect(result.content[0]?.type).toBe("text");
-			expect(getTextOutput(result)).toContain("Read image file [image/png]");
+			expect(getTextOutput(result)).toContain(`Image ${testFile} [image/png]`);
 
 			const imageBlock = result.content.find(
 				(c): c is { type: "image"; mimeType: string; data: string } => c.type === "image",
@@ -255,7 +255,7 @@ describe("Coding Agent Tools", () => {
 
 			// The result is replayed after a switch to a vision model, so it keeps the image and no
 			// note saying the model cannot see it; pi-ai replaces the image per request instead.
-			expect(getTextOutput(result)).toBe("Read image file [image/png]");
+			expect(getTextOutput(result)).toBe(`Image ${testFile} [image/png]`);
 			expect(result.content.some((c) => c.type === "image")).toBe(true);
 
 			// The user still sees the warning, collapsed and expanded.
@@ -284,7 +284,7 @@ describe("Coding Agent Tools", () => {
 			const result = await readTool.execute("test-call-img-bmp", { path: testFile });
 
 			expect(result.content[0]?.type).toBe("text");
-			expect(getTextOutput(result)).toContain("Read image file [image/png]");
+			expect(getTextOutput(result)).toContain(`Image ${testFile} [image/png]`);
 			expect(getTextOutput(result)).toContain("[Image converted from image/bmp to image/png.]");
 
 			const imageBlock = result.content.find(
@@ -314,7 +314,7 @@ describe("Coding Agent Tools", () => {
 
 			const result = await writeTool.execute("test-call-3", { path: testFile, content });
 
-			expect(getTextOutput(result)).toBe(`Successfully wrote to ${testFile}`);
+			expect(getTextOutput(result)).toBe(`Wrote ${testFile} (1 line, ${Buffer.byteLength(content)} bytes).`);
 			expect(result.details).toBeUndefined();
 		});
 
@@ -324,7 +324,7 @@ describe("Coding Agent Tools", () => {
 
 			const result = await writeTool.execute("test-call-4", { path: testFile, content });
 
-			expect(getTextOutput(result)).toContain("Successfully wrote");
+			expect(getTextOutput(result)).toMatch(/^Wrote .* \(1 line, \d+ bytes\)\.$/);
 		});
 	});
 
@@ -339,7 +339,7 @@ describe("Coding Agent Tools", () => {
 				edits: [{ oldText: "world", newText: "testing" }],
 			});
 
-			expect(getTextOutput(result)).toContain("Successfully replaced");
+			expect(getTextOutput(result)).toMatch(/^Edited /);
 			expect(result.details).toBeDefined();
 			expect(result.details.diff).toBeDefined();
 			expect(typeof result.details.diff).toBe("string");
@@ -401,7 +401,7 @@ describe("Coding Agent Tools", () => {
 				],
 			});
 
-			expect(getTextOutput(result)).toContain("Successfully replaced 2 block(s)");
+			expect(getTextOutput(result)).toContain(`Edited ${testFile} (2 replacements). Changed lines`);
 			expect(readFileSync(testFile, "utf-8")).toBe("ALPHA\nbeta\nGAMMA\ndelta\n");
 			expect(result.details?.diff).toContain("ALPHA");
 			expect(result.details?.diff).toContain("GAMMA");
@@ -569,9 +569,12 @@ describe("Coding Agent Tools", () => {
 		});
 
 		it("should return up to 1 MiB of output in structured content", async () => {
-			// 3000 lines exceed the model-facing 2000 line limit but not 1 MiB.
+			// 3000 lines exceed the model-facing limit but not 1 MiB.
 			const medium = await bashTool.execute("test-call-9d", { command: "seq 1 3000" });
-			expect(getTextOutput(medium)).not.toContain("\n1\n2\n");
+			expect(getTextOutput(medium)).toContain("1\n2\n3\n");
+			expect(getTextOutput(medium)).toMatch(
+				/\[\.\.\. \d+ chars omitted \(lines \d+-\d+ of 3000\)\. Full output \(3000 lines\): /,
+			);
 			expect(medium.details?.truncation?.truncated).toBe(true);
 			const mediumOutput = medium.structuredContent as { output: string; truncated: boolean };
 			expect(mediumOutput.truncated).toBe(false);
@@ -670,9 +673,11 @@ describe("Coding Agent Tools", () => {
 				expect(error).toBeInstanceOf(Error);
 				const message = (error as Error).message;
 				expect(message).toContain(testCase.expected);
-				expect(message).toMatch(/\[Showing lines \d+-\d+ of \d+\. Full output: /);
+				expect(message).toMatch(
+					/\[\.\.\. \d+ chars omitted \(lines \d+-\d+ of 3000\)\. Full output \(3000 lines\): /,
+				);
 				expect(message).not.toContain("Full output: undefined");
-				const fullOutputPath = message.match(/Full output: ([^\]\n]+)/)?.[1];
+				const fullOutputPath = message.match(/Full output \(3000 lines\): (.+?)\. Search it with/)?.[1];
 				expect(fullOutputPath).toBeDefined();
 				expect(existsSync(fullOutputPath!)).toBe(true);
 				const fullOutput = readFileSync(fullOutputPath!, "utf-8");
@@ -845,15 +850,15 @@ describe("Coding Agent Tools", () => {
 			const output = getTextOutput(result);
 
 			expect(result.details?.truncation?.totalLines).toBe(4000);
-			expect(result.details?.truncation?.outputLines).toBe(2000);
-			expect(output).toContain("line-2001");
+			expect(result.details?.truncation?.outputLines).toBeLessThan(4000);
+			expect(output).toContain("line-0001");
 			expect(output).toContain("line-4000");
-			expect(output).toMatch(/\[Showing lines 2001-4000 of 4000\. Full output: /);
+			expect(output).toMatch(/\[\.\.\. \d+ chars omitted \(lines \d+-\d+ of 4000\)\. Full output \(4000 lines\): /);
 			expect(output).not.toContain("4001");
 		});
 
 		// #12062: a short line followed by one line far past the limit returned no output at all.
-		it("should show the end of an over-long last line after a short line", async () => {
+		it("should show the start and end of an over-long last line after a short line", async () => {
 			const longLine = `${"y".repeat(219_000)}END`;
 			const operations: BashOperations = {
 				exec: async (_command, _cwd, { onData }) => {
@@ -867,9 +872,10 @@ describe("Coding Agent Tools", () => {
 			const result = await bash.execute("test-call-long-last-line", { command: "grep -n x bundle.min.js" });
 			const output = getTextOutput(result);
 
-			expect(result.details?.truncation?.lastLinePartial).toBe(true);
+			expect(result.details?.truncation?.truncated).toBe(true);
+			expect(output).toContain("first line");
 			expect(output).toContain("yyyyEND");
-			expect(output).toMatch(/\[Showing last 50\.0KB of line 2 /);
+			expect(output).toMatch(/\[\.\.\. \d+ chars omitted \(lines \d+-\d+ of 2\)\./);
 		});
 
 		// #12350: an over-long line followed by a blank line returned "(no output)".
@@ -877,24 +883,28 @@ describe("Coding Agent Tools", () => {
 			[60_000, "\n"],
 			[219_000, "\n"],
 			[219_000, "\r\n"],
-		])("should show the end of an over-long line followed by a blank line (%i bytes, %j)", async (length, eol) => {
-			const longLine = `${"y".repeat(length)}END`;
-			const operations: BashOperations = {
-				exec: async (_command, _cwd, { onData }) => {
-					const data = Buffer.from(`first line${eol}${longLine}${eol}${eol}`, "utf-8");
-					for (let i = 0; i < data.length; i += 8192) onData(data.subarray(i, i + 8192));
-					return { exitCode: 0 };
-				},
-			};
-			const bash = createBashTool(testDir, { operations });
+		])(
+			"should show the start and end of an over-long line followed by a blank line (%i bytes, %j)",
+			async (length, eol) => {
+				const longLine = `${"y".repeat(length)}END`;
+				const operations: BashOperations = {
+					exec: async (_command, _cwd, { onData }) => {
+						const data = Buffer.from(`first line${eol}${longLine}${eol}${eol}`, "utf-8");
+						for (let i = 0; i < data.length; i += 8192) onData(data.subarray(i, i + 8192));
+						return { exitCode: 0 };
+					},
+				};
+				const bash = createBashTool(testDir, { operations });
 
-			const result = await bash.execute("test-call-long-line-blank-line", { command: "long-line" });
-			const output = getTextOutput(result);
+				const result = await bash.execute("test-call-long-line-blank-line", { command: "long-line" });
+				const output = getTextOutput(result);
 
-			expect(result.details?.truncation?.lastLinePartial).toBe(true);
-			expect(output).toMatch(/^y+END\r?\n/);
-			expect(output).toMatch(/\[Showing last 50\.0KB of line 2 /);
-		});
+				expect(result.details?.truncation?.truncated).toBe(true);
+				expect(output).toContain("first line");
+				expect(output).toContain("yyyyEND");
+				expect(output).toMatch(/\[\.\.\. \d+ chars omitted \(lines \d+-\d+ of 3\)\./);
+			},
+		);
 
 		it("should decode UTF-8 characters split across output chunks", async () => {
 			const euro = Buffer.from("€\n", "utf-8");
@@ -936,16 +946,16 @@ describe("Coding Agent Tools", () => {
 			expect(result.output).toBe("red\n");
 		});
 
-		it("should persist full output when truncation happens by line count only", async () => {
+		it("should persist full output when output is truncated", async () => {
 			const bash = createBashTool(testDir);
 			const result = await bash.execute("test-call-line-truncation", { command: "seq 3000" });
 			const output = getTextOutput(result);
 			const fullOutputPath = result.details?.fullOutputPath;
 
 			expect(result.details?.truncation?.truncated).toBe(true);
-			expect(result.details?.truncation?.truncatedBy).toBe("lines");
+			expect(result.details?.truncation?.truncatedBy).toBe("bytes");
 			expect(fullOutputPath).toBeDefined();
-			expect(output).toMatch(/\[Showing lines \d+-\d+ of \d+\. Full output: /);
+			expect(output).toMatch(/\[\.\.\. \d+ chars omitted \(lines \d+-\d+ of 3000\)\. Full output \(3000 lines\): /);
 			expect(output).not.toContain("Full output: undefined");
 
 			for (let i = 0; i < 20 && (!fullOutputPath || !existsSync(fullOutputPath)); i++) {
@@ -1897,7 +1907,9 @@ describe("tool paths with Unicode spaces", () => {
 			undefined,
 			fakeCtx(testDir),
 		);
-		expect(getTextOutput(result)).toBe("Successfully replaced 1 block(s) in meeting notes.md.");
+		expect(getTextOutput(result)).toMatch(
+			/^Edited meeting notes\.md \(1 replacement\)\. Changed lines \(- old, \+ new\):/,
+		);
 		expect(result.details?.patch).toContain("meeting notes.md");
 		expect(result.details?.patch).not.toContain("meeting\u3000notes.md");
 	});
@@ -2245,7 +2257,7 @@ describe("edit tool fuzzy matching", () => {
 			edits: [{ oldText: "line one\nline two\n", newText: "replaced\n" }],
 		});
 
-		expect(getTextOutput(result)).toContain("Successfully replaced");
+		expect(getTextOutput(result)).toMatch(/^Edited /);
 		const content = readFileSync(testFile, "utf-8");
 		expect(content).toBe("replaced\nline three\n");
 	});
@@ -2259,7 +2271,7 @@ describe("edit tool fuzzy matching", () => {
 			edits: [{ oldText: "你好,世界\n你好(世界)\n", newText: "你好，pi\n你好(pi)\n" }],
 		});
 
-		expect(getTextOutput(result)).toContain("Successfully replaced");
+		expect(getTextOutput(result)).toMatch(/^Edited /);
 		const content = readFileSync(testFile, "utf-8");
 		expect(content).toBe("你好，pi\n你好(pi)\n");
 	});
@@ -2273,7 +2285,7 @@ describe("edit tool fuzzy matching", () => {
 			edits: [{ oldText: "ABC123\ncafé\n", newText: "XYZ789\ncoffee\n" }],
 		});
 
-		expect(getTextOutput(result)).toContain("Successfully replaced");
+		expect(getTextOutput(result)).toMatch(/^Edited /);
 		const content = readFileSync(testFile, "utf-8");
 		expect(content).toBe("XYZ789\ncoffee\n");
 	});
@@ -2289,7 +2301,7 @@ describe("edit tool fuzzy matching", () => {
 			edits: [{ oldText: "console.log('hello');", newText: "console.log('world');" }],
 		});
 
-		expect(getTextOutput(result)).toContain("Successfully replaced");
+		expect(getTextOutput(result)).toMatch(/^Edited /);
 		const content = readFileSync(testFile, "utf-8");
 		expect(content).toContain("world");
 	});
@@ -2305,7 +2317,7 @@ describe("edit tool fuzzy matching", () => {
 			edits: [{ oldText: 'const msg = "Hello World";', newText: 'const msg = "Goodbye";' }],
 		});
 
-		expect(getTextOutput(result)).toContain("Successfully replaced");
+		expect(getTextOutput(result)).toMatch(/^Edited /);
 		const content = readFileSync(testFile, "utf-8");
 		expect(content).toContain("Goodbye");
 	});
@@ -2321,7 +2333,7 @@ describe("edit tool fuzzy matching", () => {
 			edits: [{ oldText: "range: 1-5\nbreak-here", newText: "range: 10-50\nbreak--here" }],
 		});
 
-		expect(getTextOutput(result)).toContain("Successfully replaced");
+		expect(getTextOutput(result)).toMatch(/^Edited /);
 		const content = readFileSync(testFile, "utf-8");
 		expect(content).toContain("10-50");
 	});
@@ -2337,7 +2349,7 @@ describe("edit tool fuzzy matching", () => {
 			edits: [{ oldText: "hello world", newText: "hello universe" }],
 		});
 
-		expect(getTextOutput(result)).toContain("Successfully replaced");
+		expect(getTextOutput(result)).toMatch(/^Edited /);
 		const content = readFileSync(testFile, "utf-8");
 		expect(content).toContain("universe");
 	});
@@ -2352,7 +2364,7 @@ describe("edit tool fuzzy matching", () => {
 			edits: [{ oldText: "const x = 'exact';", newText: "const x = 'changed';" }],
 		});
 
-		expect(getTextOutput(result)).toContain("Successfully replaced");
+		expect(getTextOutput(result)).toMatch(/^Edited /);
 		const content = readFileSync(testFile, "utf-8");
 		expect(content).toBe("const x = 'changed';\nconst y = 'other';\n");
 	});
@@ -2471,7 +2483,7 @@ describe("edit tool CRLF handling", () => {
 			edits: [{ oldText: "line two\n", newText: "replaced line\n" }],
 		});
 
-		expect(getTextOutput(result)).toContain("Successfully replaced");
+		expect(getTextOutput(result)).toMatch(/^Edited /);
 	});
 
 	it("should preserve CRLF line endings after edit", async () => {

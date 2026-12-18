@@ -9,6 +9,7 @@
 
 ### Changed
 
+- Tool results and shell output take their shape from Harness Leaderboard trajectory findings: bash output goes to a capture file (a background job no longer blocks the call or dies of SIGPIPE), a timed-out command stops only its foreground (background jobs keep running), commands default to a 300 second timeout, output over 12000 chars keeps its first third and last two thirds with a `sed` hint for the saved full output, and carriage-return progress bars collapse. `edit` results show the changed lines, `write` reports lines and bytes, `read` names the image path, and all four tools accept common argument aliases (`file_path`, `cmd`, `old_string`, ...) with missing-argument errors that list every parameter
 - `@` file completion in the editor inserts selected files and folders as plain paths, without the `@` ([#12758](https://github.com/earendil-works/pi/issues/12758))
 - The `powershell` tool sets `POWERSHELL_TELEMETRY_OPTOUT=1` unless the environment already sets it: PowerShell 7 (`pwsh`) skips its startup telemetry, which saves ~25 ms of the ~330 ms each `pwsh` command takes to start
 - Extension and resource paths (settings, `--extension`, package manifests) no longer have their Unicode spaces replaced with ASCII spaces, so `my　extension.ts` (U+3000) loads; leading and trailing whitespace is still trimmed as before. The `normalizeUnicodeSpaces` option of the internal path helpers is removed

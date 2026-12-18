@@ -6,7 +6,7 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { createWriteStream, type WriteStream } from "node:fs";
+import { createWriteStream, openSync, type WriteStream } from "node:fs";
 import { rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,6 +17,12 @@ const OUTPUT_FILE_MODE = 0o600;
 /** A new, unused path: `<dir>/<prefix>-<random hex><extension>`. `extension` includes the dot. */
 function createOutputFilePath(prefix: string, extension: string): string {
 	return join(tmpdir(), `${prefix}-${randomBytes(8).toString("hex")}${extension}`);
+}
+
+/** Open a new output file for a caller that needs the descriptor (shell output capture). */
+export function openOutputFile(prefix: string, extension: string): { path: string; fd: number } {
+	const path = createOutputFilePath(prefix, extension);
+	return { path, fd: openSync(path, "wx", OUTPUT_FILE_MODE) };
 }
 
 /** Write `data` to a new output file and return its path. */

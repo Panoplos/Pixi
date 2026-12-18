@@ -3,6 +3,7 @@ import { access as fsAccess, readFile as fsReadFile, writeFile as fsWriteFile } 
 import { type Static, Type } from "typebox";
 import { splitBom } from "../../utils/text.ts";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
+import { aliasArguments, PATH_ALIASES, requireArguments } from "./argument-compat.ts";
 import {
 	accessErrorText,
 	applyEditsToNormalizedContent,
@@ -88,6 +89,8 @@ export interface EditOperations {
 	access: (absolutePath: string) => Promise<void>;
 }
 
+const EDIT_SNIPPET_CHARS = 3_000;
+
 const defaultEditOperations: EditOperations = {
 	readFile: (path) => fsReadFile(path),
 	writeFile: (path, content) => fsWriteFile(path, content, "utf-8"),
@@ -99,37 +102,55 @@ export interface EditToolOptions {
 	operations?: EditOperations;
 }
 
+const EDIT_FIELD_ALIASES = {
+	old_string: "oldText",
+	new_string: "newText",
+	old_str: "oldText",
+	new_str: "newText",
+	old: "oldText",
+	new: "newText",
+};
+
 function prepareEditArguments(input: unknown): EditToolInput {
-	if (!input || typeof input !== "object") {
-		return input as EditToolInput;
-	}
-
-	const args = input as Record<string, unknown>;
-
-	// Some models (Opus 4.6, GLM-5.1) send edits as a JSON string instead of an array.
-	// Others send a single edit object instead of a one-element edits array.
-	if (typeof args.edits === "string") {
-		try {
-			const parsed = JSON.parse(args.edits);
-			if (Array.isArray(parsed)) {
-				args.edits = parsed;
-			} else if (isSingleEditInput(parsed)) {
-				args.edits = [parsed];
-			}
-		} catch {}
-	} else if (isSingleEditInput(args.edits)) {
-		args.edits = [args.edits];
-	}
-
-	const legacy = args as LegacyEditToolInput;
-	if (typeof legacy.oldText !== "string" || typeof legacy.newText !== "string") {
+	let args = aliasArguments(aliasArguments(input, PATH_ALIASES), EDIT_FIELD_ALIASES);
+	if (!args || typeof args !== "object" || Array.isArray(args)) {
 		return args as EditToolInput;
 	}
 
-	const edits = Array.isArray(legacy.edits) ? [...legacy.edits] : [];
-	edits.push({ oldText: legacy.oldText, newText: legacy.newText });
-	const { oldText: _oldText, newText: _newText, ...rest } = legacy;
-	return { ...rest, edits } as EditToolInput;
+	const record = args as Record<string, unknown>;
+
+	// Some models (Opus 4.6, GLM-5.1) send edits as a JSON string instead of an array.
+	// Others send a single edit object instead of a one-element edits array.
+	if (typeof record.edits === "string") {
+		try {
+			const parsed = JSON.parse(record.edits);
+			if (Array.isArray(parsed)) {
+				record.edits = parsed;
+			} else if (isSingleEditInput(parsed)) {
+				record.edits = [parsed];
+			}
+		} catch {}
+	} else if (isSingleEditInput(record.edits)) {
+		record.edits = [record.edits];
+	}
+	if (
+		Array.isArray(record.edits) &&
+		record.edits.some((entry) => aliasArguments(entry, EDIT_FIELD_ALIASES) !== entry)
+	) {
+		record.edits = record.edits.map((entry) => aliasArguments(entry, EDIT_FIELD_ALIASES));
+	}
+
+	const legacy = record as LegacyEditToolInput;
+	if (typeof legacy.oldText === "string" && typeof legacy.newText === "string") {
+		const edits = Array.isArray(legacy.edits) ? [...legacy.edits] : [];
+		edits.push({ oldText: legacy.oldText, newText: legacy.newText });
+		const { oldText: _oldText, newText: _newText, ...rest } = legacy;
+		args = { ...rest, edits } as EditToolInput;
+	}
+	return requireArguments("edit", args, { path: "string", edits: "list of {oldText, newText}" }, [
+		"path",
+		"edits",
+	]) as EditToolInput;
 }
 
 function validateEditInput(input: EditToolInput): { path: string; edits: Edit[] } {
@@ -211,11 +232,16 @@ export function createEditToolDefinition(
 					await ops.writeFile(absolutePath, finalContent);
 					throwIfAborted();
 
+					const diff = editDiff.diff;
+					const snippet =
+						diff.length > EDIT_SNIPPET_CHARS
+							? `${diff.slice(0, EDIT_SNIPPET_CHARS)}\n[... diff cut; read the file to see the rest]`
+							: diff;
 					return {
 						content: [
 							{
 								type: "text",
-								text: `Successfully replaced ${edits.length} block(s) in ${shown}.`,
+								text: `Edited ${shown} (${edits.length} replacement${edits.length === 1 ? "" : "s"}). Changed lines (- old, + new):${snippet ? `\n${snippet}` : ""}`,
 							},
 						],
 						details: editDiff,

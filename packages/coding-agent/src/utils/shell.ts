@@ -1,4 +1,4 @@
-import { accessSync, constants } from "node:fs";
+import { accessSync, constants, existsSync, readdirSync, readFileSync } from "node:fs";
 import { delimiter, join, win32 } from "node:path";
 import { spawn, spawnSync } from "child_process";
 import { getBinDir } from "../config.ts";
@@ -299,6 +299,76 @@ export function killTrackedDetachedChildren(): void {
 		}
 	}
 	trackedDetachedChildPids.clear();
+}
+
+const FOREGROUND_STOP_GRACE_MS = 2_000;
+
+/** Pids in process group `pgid`: /proc on Linux, ps elsewhere. */
+function processGroupMembers(pgid: number): number[] {
+	if (existsSync("/proc/self/stat")) {
+		const pids: number[] = [];
+		for (const entry of readdirSync("/proc")) {
+			if (!/^\d+$/.test(entry)) continue;
+			try {
+				const stat = readFileSync(`/proc/${entry}/stat`, "utf-8");
+				// Fields after the parenthesized command name: state, ppid, pgrp, ...
+				const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+				if (Number(fields[2]) === pgid) pids.push(Number(entry));
+			} catch {
+				// The process exited while scanning.
+			}
+		}
+		return pids;
+	}
+	const ps = spawnSync("ps", ["-A", "-o", "pid=,pgid="], { encoding: "utf-8" });
+	return (ps.stdout || "")
+		.split("\n")
+		.map((line) => line.trim().split(/\s+/).map(Number))
+		.filter(([pid, group]) => group === pgid && pid > 0)
+		.map(([pid]) => pid);
+}
+
+/** Whether a process ignores SIGINT: non-interactive shells run `&` jobs that way, so they outlive a timeout. */
+function ignoresSigint(pid: number): boolean {
+	try {
+		const status = readFileSync(`/proc/${pid}/status`, "utf-8");
+		const mask = /SigIgn:\s*([0-9a-f]+)/.exec(status)?.[1];
+		return mask !== undefined && (BigInt(`0x${mask}`) & (1n << 1n)) !== 0n;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Stop the foreground part of a timed-out command: SIGINT to the group (background jobs started
+ * with `&` ignore it), then SIGKILL what is left of the foreground after the grace period. The
+ * shell itself is killed; background jobs keep running.
+ */
+export async function stopForegroundProcessGroup(pgid: number, hasExited: () => boolean): Promise<void> {
+	try {
+		process.kill(-pgid, "SIGINT");
+	} catch {
+		// The group may already be gone.
+	}
+	const deadline = Date.now() + FOREGROUND_STOP_GRACE_MS;
+	while (!hasExited() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+	// Only Linux exposes the ignored-signal mask; elsewhere killing members individually would kill background jobs.
+	if (process.platform === "linux") {
+		for (const pid of processGroupMembers(pgid)) {
+			if (!ignoresSigint(pid)) {
+				try {
+					process.kill(pid, "SIGKILL");
+				} catch {
+					// Process already dead.
+				}
+			}
+		}
+	}
+	try {
+		process.kill(pgid, "SIGKILL");
+	} catch {
+		// The shell already exited.
+	}
 }
 
 // Use the trusted System32 executable so cleanup does not depend on PATH.
