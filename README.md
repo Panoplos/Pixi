@@ -79,6 +79,18 @@ pixi
 
 ![A credential masked before the model sees it](docs/images/secret-masking.gif)
 
+- **Leaner tool output** — ported from Hugging Face's [Oppi](https://github.com/huggingface/oppi): `bash` runs output through a capture file so background jobs survive the 300 s foreground timeout, collapses `\r` progress, and keeps a 12 000-character head/tail; `edit` returns a diff summary, `write` reports line and byte counts, and tool arguments accept aliases (`contents`/`text`/`data` for `content`, `old`/`new` for `oldText`/`newText`, `start_line` for `offset`). Six coding tasks × 3 runs with DeepSeek-V4.1-Flash-1214, `1290042a2` before the port vs. after:
+
+| Task | Passed | Time | Cost | Cache read |
+|------|--------|------|------|------------|
+| bg-server-block | 0/3 → 3/3 | 45.0s → 2.9s | $0.00016 → $0.00025 | 55% → 71% |
+| cr-progress | 3/3 → 3/3 | 3.0s → 2.4s | $0.00214 → $0.00023 | 48% → 73% |
+| feature-add | 3/3 → 3/3 | 3.4s → 4.3s | $0.00038 → $0.00034 | 74% → 76% |
+| multi-edit-fix | 3/3 → 3/3 | 3.4s → 3.6s | $0.00035 → $0.00038 | 78% → 74% |
+| noisy-head | 3/3 → 3/3 | 7.9s → 6.2s | $0.00215 → $0.00096 | 77% → 77% |
+| timeout-worker | 2/3 → 3/3 | 73.0s → 5.7s | $0.00148 → $0.00036 | 71% → 76% |
+| **All 18 runs** | **14/18 → 18/18** | **22.6s → 4.2s** | **$0.00111 → $0.00042** | **69% → 75%** |
+
 ## Sandboxing
 
 Like Pi, Pixi has no built-in permission system: it runs with the permissions of the user and process that launched it. For stronger boundaries, containerize it — see [containerization](packages/coding-agent/docs/containerization.md) for a host-plus-micro-VM extension, plain Docker, and policy-controlled sandboxes.
