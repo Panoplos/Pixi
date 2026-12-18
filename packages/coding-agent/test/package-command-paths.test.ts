@@ -15,7 +15,7 @@ import { delimiter, join } from "node:path";
 import { ModelsError } from "@earendil-works/pi-ai";
 import lockfile from "proper-lockfile";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ENV_AGENT_DIR, PACKAGE_NAME, VERSION } from "../src/config.ts";
+import { APP_NAME, ENV_AGENT_DIR, PACKAGE_NAME, VERSION } from "../src/config.ts";
 import { ModelRuntime } from "../src/core/model-runtime.ts";
 import { DefaultPackageManager, type ResolvedPaths } from "../src/core/package-manager.ts";
 import { InMemorySettingsStorage, SettingsManager } from "../src/core/settings-manager.ts";
@@ -552,7 +552,7 @@ if (process.platform !== "win32") fs.chmodSync(pixiPath, 0o755);
 
 		const warnings = warnSpy.mock.calls.map(([message]) => String(message)).join("\n");
 		expect(warnings).toContain("skipped model catalog for radius: OAuth refresh failed for radius: invalid_grant");
-		expect(warnings).toContain("pi auth login radius");
+		expect(warnings).toContain(`${APP_NAME} auth login radius`);
 		expect(logSpy.mock.calls.map(([message]) => String(message)).join("\n")).toContain("Model catalogs refreshed");
 		expect(errorSpy).not.toHaveBeenCalled();
 		expect(process.exitCode).toBeUndefined();
@@ -623,6 +623,10 @@ if (process.platform !== "win32") fs.chmodSync(pixiPath, 0o755);
 	});
 
 	it("toggles built-in extensions in config global mode", async () => {
+		// Keep auto-discovered user resources in ~/.agents out of the selector's list.
+		const homeDir = join(tempDir, "home");
+		mkdirSync(homeDir, { recursive: true });
+		vi.stubEnv("HOME", homeDir);
 		const settingsManager = SettingsManager.fromStorage(new InMemorySettingsStorage(), { projectTrusted: true });
 		const resolvedPaths = await new DefaultPackageManager({
 			cwd: projectDir,
@@ -653,6 +657,9 @@ if (process.platform !== "win32") fs.chmodSync(pixiPath, 0o755);
 	});
 
 	it("cycles project built-in extension overrides in config local mode", async () => {
+		const homeDir = join(tempDir, "home");
+		mkdirSync(homeDir, { recursive: true });
+		vi.stubEnv("HOME", homeDir);
 		const storage = new InMemorySettingsStorage();
 		storage.withLock("global", () => JSON.stringify({ extensions: ["-builtin:mcp"] }));
 		const settingsManager = SettingsManager.fromStorage(storage, { projectTrusted: true });
@@ -947,7 +954,7 @@ process.exit(${exitCode});
 		);
 		writeFileSync(piScriptPath, `console.log(${JSON.stringify(piVersion)});\n`);
 		writeNodeShim(binDir, "pi-wrapper", scriptPath);
-		writeNodeShim(binDir, "pi", piScriptPath);
+		writeNodeShim(binDir, APP_NAME, piScriptPath);
 		process.env.PATH = `${binDir}${delimiter}${originalPath ?? ""}`;
 		return { scriptPath, recordPath };
 	}
@@ -980,7 +987,7 @@ process.exit(${exitCode});
 		const stdout = logSpy.mock.calls.map(([message]) => String(message)).join("\n");
 		expect(stdout).toContain("Read me");
 		// Like mise, the command leaves this installation untouched; the pi on PATH reports the new version.
-		expect(stdout).toContain(`Updated pi from ${VERSION} to ${targetVersion}`);
+		expect(stdout).toContain(`Updated ${APP_NAME} from ${VERSION} to ${targetVersion}`);
 		expect(errorSpy).not.toHaveBeenCalled();
 		expect(process.exitCode).toBeUndefined();
 	});
@@ -1007,7 +1014,7 @@ process.exit(${exitCode});
 		await expect(runPackageCommandDirectly(["update", "--self"])).resolves.toBeUndefined();
 		expect(existsSync(recordPath)).toBe(false);
 		expect(logSpy.mock.calls.map(([message]) => String(message)).join("\n")).toContain(
-			`pi is already up to date (v${VERSION})`,
+			`${APP_NAME} is already up to date (v${VERSION})`,
 		);
 
 		fetchMock.mockImplementation(async () => Response.json({ version: targetVersion }));
@@ -1030,9 +1037,9 @@ process.exit(${exitCode});
 
 		const stdout = logSpy.mock.calls.map(([message]) => String(message)).join("\n");
 		expect(stdout).toContain(
-			`Ran pi-wrapper upgrade, but \`pi --version\` reports ${VERSION}, not ${targetVersion}.`,
+			`Ran pi-wrapper upgrade, but \`${APP_NAME} --version\` reports ${VERSION}, not ${targetVersion}.`,
 		);
-		expect(stdout).not.toContain("Updated pi from");
+		expect(stdout).not.toContain(`Updated ${APP_NAME} from`);
 		expect(process.exitCode).toBeUndefined();
 	});
 
@@ -1243,7 +1250,7 @@ else {
 		mkdirSync(fakeBinDir, { recursive: true });
 		writeFileSync(
 			join(selfPackageDir, "package.json"),
-			JSON.stringify({ name: PACKAGE_NAME, version: VERSION, bin: { pi: "dist/bundle/cli.js" } }),
+			JSON.stringify({ name: PACKAGE_NAME, version: VERSION, bin: { [APP_NAME]: "dist/bundle/cli.js" } }),
 		);
 		writeFileSync(launcherPath, "#!/usr/bin/env bun\nold();\n");
 		chmodSync(launcherPath, 0o755);
@@ -1284,7 +1291,7 @@ ln '${cachedLauncherPath}' '${launcherPath}'
 			expect(readFileSync(cachedLauncherPath, "utf-8")).toBe("#!/usr/bin/env node\nnew();\n");
 			const stdout = logSpy.mock.calls.map(([message]) => String(message)).join("\n");
 			expect(stdout).toContain(`Kept #!/usr/bin/env bun in ${launcherPath}`);
-			expect(stdout).toContain(`Updated pi from ${VERSION} to ${targetVersion}`);
+			expect(stdout).toContain(`Updated ${APP_NAME} from ${VERSION} to ${targetVersion}`);
 		} finally {
 			logSpy.mockRestore();
 			errorSpy.mockRestore();
@@ -1325,7 +1332,7 @@ ln '${cachedLauncherPath}' '${launcherPath}'
 			expect(process.exitCode).toBe(1);
 			const stdout = logSpy.mock.calls.map(([message]) => String(message)).join("\n");
 			const stderr = errorSpy.mock.calls.map(([message]) => String(message)).join("\n");
-			expect(stdout).not.toContain("Updated pi");
+			expect(stdout).not.toContain(`Updated ${APP_NAME}`);
 			expect(stderr).toContain("exited with code 23");
 			expect(stderr).toContain("If pnpm reports missing package versions");
 			expect(stderr).toContain("Run `pnpm store prune` and retry `pixi update --self`.");
@@ -1378,7 +1385,7 @@ if(args.includes("install")) process.exit(23);
 			expect(process.exitCode).toBe(1);
 			const stdout = logSpy.mock.calls.map(([message]) => String(message)).join("\n");
 			const stderr = errorSpy.mock.calls.map(([message]) => String(message)).join("\n");
-			expect(stdout).not.toContain(`Updated pi`);
+			expect(stdout).not.toContain(`Updated ${APP_NAME}`);
 			expect(stderr).toContain("exited with code 23");
 			const recordedCalls = JSON.parse(readFileSync(recordPath, "utf-8")) as string[][];
 			expect(recordedCalls).toEqual([
